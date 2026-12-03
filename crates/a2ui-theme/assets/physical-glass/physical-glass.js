@@ -109,7 +109,7 @@
   var DEFAULT = 'rose';
   var BACKGROUNDS = [['rose', 'Rosé'], ['mint', 'Minze'], ['pearl', 'Perlmutt'], ['crystal', 'Kristall'],
     ['morning', 'Morgenlicht'], ['lagoon', 'Lagune'], ['night', 'Nacht'], ['deepsea', 'Tiefsee'], ['neon', 'Neon'],
-    ['aurora', 'Polarlicht'], ['brushed', 'Gebürstetes Metall'], ['contour', 'Konturen']];
+    ['aurora', 'Polarlicht'], ['canyon', 'Canyon'], ['brushed', 'Gebürstetes Metall'], ['contour', 'Konturen']];
   function known(v) { return BACKGROUNDS.some(function (b) { return b[0] === v; }); }
   function setBackground(v, remember) {
     if (!known(v)) v = DEFAULT;
