@@ -608,7 +608,7 @@ mod tests {
         );
         for bg in [
             "contour", "brushed", "aurora", "night", "morning", "lagoon", "mint", "pearl",
-            "crystal", "deepsea", "neon",
+            "crystal", "deepsea", "neon", "canyon",
         ] {
             assert!(js.contains(&format!("['{bg}', ")), "{bg} offered");
             assert!(
@@ -618,7 +618,7 @@ mod tests {
         }
         for w in [
             "aurora", "night", "morning", "rose", "lagoon", "mint", "pearl", "crystal", "deepsea",
-            "neon",
+            "neon", "canyon",
         ] {
             let a = crate::asset(&format!("physical-glass/wallpapers/{w}.webp")).expect(w);
             assert_eq!(&a.bytes[8..12], b"WEBP", "{w}");

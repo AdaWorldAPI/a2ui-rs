@@ -29,7 +29,7 @@
 # GPU; bind `0.0.0.0:$PORT`, with 8080 only as a local fallback.
 # ---------------------------------------------------------------------------
 
-ARG RUST_IMAGE_TAG=1.99.0-slim-bookworm
+ARG RUST_IMAGE_TAG=1.100.0-slim-bookworm
 ARG BIN_NAME=a2ui-paint-web
 
 # ── builder ────────────────────────────────────────────────────────────────

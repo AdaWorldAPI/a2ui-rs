@@ -214,6 +214,7 @@ assets! {
     "physical-glass/wallpapers/pearl.webp" => "image/webp",
     "physical-glass/wallpapers/mint.webp" => "image/webp",
     "physical-glass/wallpapers/deepsea.webp" => "image/webp",
+    "physical-glass/wallpapers/canyon.webp" => "image/webp",
     "physical-glass/wallpapers/README.md" => "text/markdown; charset=utf-8",
     "holo-glass/assets/effects/ambient-glow.png" => "image/png",
     "holo-glass/assets/effects/ambient-ribbons.png" => "image/png",
