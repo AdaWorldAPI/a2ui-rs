@@ -1,5 +1,5 @@
 [toolchain]
-channel = "1.99.0"
+channel = "1.100.1"
 # The pinned version is the `channel` line ABOVE — deliberately not restated
 # in this comment, so a future bump touches one line rather than editing
 # prose that then drifts. (lance-graph's rust-toolchain.toml explains the
@@ -54,6 +54,10 @@ channel = "1.99.0"
 #                     deciding it. That also closes a gap this file could not
 #                     previously reach: it was never copied into either image,
 #                     so the pin had no effect on a Railway build at all.
+#   1.99.0 → 1.100.1   forced: OGAR's `ogar-a2ui-frame` and `ogar-vocab` (git, main)
+#                     now declare `rust-version = 1.100.1`, so 1.99.0 refused to
+#                     build the workspace (CI `test` on a2ui-rs#80). Base images
+#                     moved to the 1.100 tag; `rust-version` follows the floor.
 #
 # Never auto-track `stable` — bump explicitly when a future version is
 # reviewed and the workspace's fmt/clippy/test gates pass clean.
