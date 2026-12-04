@@ -46,6 +46,9 @@ pub mod optics;
 /// The page skin: an observed document page laid out by its areas.
 pub mod page;
 
+/// The branch overlay on the page skin: competing thought-git lanes per area.
+pub mod branches;
+
 /// A rectangle in surface pixels: top-left `(x, y)`, size `(w, h)`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Rect {
