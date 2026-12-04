@@ -17,6 +17,10 @@ ogar-render-askama = { git = "https://github.com/AdaWorldAPI/OGAR", branch = "ma
 # up-frame directly (charter T2), so a consumer goes from pixel click to wire
 # bytes with only this crate + the resolved surface.
 a2ui-core = { path = "../a2ui-core" }
+# Document areas for the page skin (`page` module): the agnostic page
+# structure plus the AreaMap DTO that gives an area its meaning, style and
+# orientation code. serde-only, no canon dependency.
+ogar-doc-ir = { git = "https://github.com/AdaWorldAPI/OGAR", branch = "main" }
 # The GPU rasterizer — OFF by default. The paint-DATA path (layout + hit-test)
 # is pure and testable without it; `wgpu` adds the surface draw. wgpu backends
 # WebGPU + WebGL2, so one crate covers both browser targets. (N2 follow-up: the
