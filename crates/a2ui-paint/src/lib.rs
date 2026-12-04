@@ -43,6 +43,9 @@ pub mod raster;
 /// arithmetic; `optics-png` adds PNG encoding of the maps.
 pub mod optics;
 
+/// The page skin: an observed document page laid out by its areas.
+pub mod page;
+
 /// A rectangle in surface pixels: top-left `(x, y)`, size `(w, h)`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Rect {
