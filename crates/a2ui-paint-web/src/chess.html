@@ -112,6 +112,10 @@ async function start() {
   const mod = await import('/lab/optics/gl/a2ui_optics_gl.js');
   await mod.default({ module_or_path: '/lab/optics/gl/a2ui_optics_gl_bg.wasm' });
   r = new mod.ChessRenderer(canvas);
+  // ?view= and ?material= open the page on a given state (links, screenshots)
+  const q = new URLSearchParams(location.search);
+  if (q.get('view')) document.querySelector('[data-view="' + q.get('view') + '"]')?.click();
+  if (q.get('material') && r.set_material(q.get('material'))) $('#material').value = q.get('material');
   size();
   schedule();
   loadMeshes();

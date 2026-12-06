@@ -25,3 +25,20 @@ vec3 schlick3(vec3 f0, float c) { return f0 + (1.0 - f0) * pow(1.0 - c, 5.0); }
 
 float diffuse(vec3 n) { return 0.25 + 0.75 * max(dot(n, u_light), 0.0); }
 
+
+// The board's top or its rim, unlit.
+vec3 boardColor(vec3 p) {
+    if (max(abs(p.x), abs(p.y)) > 4.0 || p.z < -1e-3) return vec3(0.16, 0.10, 0.07);
+    ivec2 c = ivec2(floor(p.xy + 4.0));
+    return ((c.x + c.y) % 2 == 0) ? vec3(0.30, 0.20, 0.14) : vec3(0.82, 0.75, 0.62);
+}
+
+// What a ray leaving the scene sees: the board's top (lit, unshadowed) where it
+// meets it going down, else the environment.
+vec3 seen(vec3 o, vec3 d) {
+    if (d.z < 0.0 && o.z > 0.0) {
+        vec3 h = o + d * (-o.z / d.z);
+        if (max(abs(h.x), abs(h.y)) <= 4.3) return boardColor(h) * diffuse(vec3(0.0, 0.0, 1.0));
+    }
+    return env(d);
+}

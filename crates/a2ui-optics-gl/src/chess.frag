@@ -141,12 +141,6 @@ bool trace(vec3 ro, vec3 rd, float eps, out vec3 hit, out int id) {
     return false;
 }
 
-vec3 boardColor(vec3 p) {
-    if (max(abs(p.x), abs(p.y)) > 4.0 || p.z < -1e-3) return vec3(0.16, 0.10, 0.07);
-    ivec2 c = ivec2(floor(p.xy + 4.0));
-    return ((c.x + c.y) % 2 == 0) ? vec3(0.30, 0.20, 0.14) : vec3(0.82, 0.75, 0.62);
-}
-
 // Shading without further rays: what a reflection or a refraction sees.
 vec3 shadeFlat(vec3 p, int id, vec3 rd) {
     vec3 n = normalAt(p);
@@ -156,7 +150,7 @@ vec3 shadeFlat(vec3 p, int id, vec3 rd) {
     vec3 r = reflect(rd, n);
     if (u_mode[side] == 0) return schlick3(u_color[side], c) * env(r);
     if (u_mode[side] == 2) return mix(u_color[side] * diffuse(n), env(r), schlick(u_f0[side], c));
-    return mix(env(rd) * exp(-u_absorb[side] * 0.4), env(r), schlick(u_f0[side], c));
+    return mix(seen(p, rd) * exp(-u_absorb[side] * 0.4), env(r), schlick(u_f0[side], c));
 }
 
 vec3 traceFlat(vec3 ro, vec3 rd, float eps) {
@@ -204,7 +198,7 @@ vec3 shadePiece(vec3 p, int id, vec3 rd, float eps) {
     if (dot(out_, out_) == 0.0) {
         // total internal reflection: one bounce inside, then leave toward the environment
         out_ = reflect(t, -n2);
-        return mix(env(out_) * exp(-u_absorb[side] * (path + 0.3)), refl, F) + hl * F;
+        return mix(seen(q, out_) * exp(-u_absorb[side] * (path + 0.3)), refl, F) + hl * F;
     }
     vec3 trans = traceFlat(q + n2 * eps * 3.0, out_, eps) * exp(-u_absorb[side] * path);
     return mix(trans, refl, F) + hl * F;

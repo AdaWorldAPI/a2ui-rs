@@ -1,6 +1,7 @@
 // A supplied piece mesh, shaded (preceded by chess_common.glsl). Rasterised, so
-// glass is approximated: Fresnel reflection of the environment over the
-// environment seen through, attenuated by a fixed path; no traced interior.
+// glass is approximated: Fresnel reflection of the environment over what the
+// refracted ray meets (the board's top, else the environment), attenuated by
+// a fixed path; no traced interior.
 in vec3 v_world;
 in vec3 v_nrm;
 uniform vec3 u_fwd;
@@ -23,7 +24,7 @@ void main() {
     } else {
         float F = schlick(u_f0[u_side], c);
         vec3 t = refract(rd, n, 1.0 / u_ior[u_side]);
-        col = mix(env(t) * exp(-u_absorb[u_side] * 0.5), env(r), F) + hl * F;
+        col = mix(seen(v_world, t) * exp(-u_absorb[u_side] * 0.5), env(r), F) + hl * F;
     }
     outColor = vec4(col, 1.0);
 }
