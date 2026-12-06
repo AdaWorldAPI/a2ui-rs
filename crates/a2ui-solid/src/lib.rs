@@ -61,6 +61,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod chess;
 pub mod mesh;
 pub mod rail;
 pub mod sdf;
@@ -68,7 +69,7 @@ pub mod stl;
 
 pub use mesh::{Mesh, marching_tets};
 pub use rail::{FACET_LEN, Facet, RAIL_COUNT, Rail};
-pub use sdf::{Solid, plate_with_bore, plate_with_bore_volume};
+pub use sdf::{Axis, Solid, plate_with_bore, plate_with_bore_volume};
 pub use stl::to_binary_stl;
 
 /// How many bytes the wire spends on parameters versus how many the derived
