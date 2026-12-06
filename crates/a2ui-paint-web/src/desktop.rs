@@ -41,9 +41,15 @@ pub(crate) const ALLOWED_HOSTS: [&str; 3] = [
     "www.office.com",
 ];
 
-/// Hosts of our own portal whose pages may open in an internal window. Same site as this
-/// desktop, so the portal's session cookie is sent inside the frame.
-pub(crate) const PORTAL_HOSTS: [&str; 1] = ["portal.msgraph.de"];
+/// Hosts of our own services whose pages may open in an internal window.
+/// `portal.msgraph.de` is the same site as this desktop, so the portal's session cookie
+/// is sent inside the frame. The chess service (stockfish-rs `stockfish-web`, built with
+/// its `a2ui` skin) is on a Railway domain, a different site: it has no sign-in, so no
+/// cookie is needed in its frame.
+pub(crate) const PORTAL_HOSTS: [&str; 2] = [
+    "portal.msgraph.de",
+    "chess-production-9c25f26e.up.railway.app",
+];
 
 /// Where an app runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,7 +112,7 @@ const STAFF: &[Role] = &[Role::Staff];
 
 /// The launcher pictograms (256 × 256 RGBA PNG, `assets/launcher/README.md`). The only
 /// files served under `/static/launcher/`.
-pub(crate) const ICONS: [(&str, &[u8]); 12] = [
+pub(crate) const ICONS: [(&str, &[u8]); 13] = [
     (
         "m365/outlook.png",
         include_bytes!("../assets/launcher/m365/outlook.png"),
@@ -149,10 +155,11 @@ pub(crate) const ICONS: [(&str, &[u8]); 12] = [
         "word-docs.png",
         include_bytes!("../assets/launcher/word-docs.png"),
     ),
+    ("chess.png", include_bytes!("../assets/launcher/chess.png")),
 ];
 
 /// The registry: the only source of launch targets.
-pub(crate) const APPS: [App; 14] = [
+pub(crate) const APPS: [App; 15] = [
     App {
         id: "outlook",
         label: "Outlook",
@@ -271,6 +278,16 @@ pub(crate) const APPS: [App; 14] = [
         // as a preview with "Word-Dokument öffnen" (view only) in this window.
         launch: Launch::Portal("https://portal.msgraph.de/view/word"),
         roles: STAFF,
+    },
+    // The chess studio (stockfish-rs `stockfish-web`): a board whose moves are the
+    // `chess_position` class's `move` action, the same operation as its A2UI projection.
+    App {
+        id: "chess",
+        label: "Schach",
+        icon: "chess.png",
+        hint: "Brett und Analyse (Stockfish-Bewertung)",
+        launch: Launch::Portal("https://chess-production-9c25f26e.up.railway.app/"),
+        roles: ALL,
     },
 ];
 
@@ -647,6 +664,20 @@ mod tests {
         assert!(ICONS.iter().any(|(name, _)| *name == word.icon));
     }
 
+    /// The chess studio opens as an internal window on its own service, for every role.
+    #[test]
+    fn the_chess_studio_opens_as_a_portal_window() {
+        let chess = APPS.iter().find(|a| a.id == "chess").expect("chess");
+        assert!(matches!(chess.launch, Launch::Portal(u) if allowed_portal(u)));
+        assert!(ids(Role::Staff).contains(&"chess"));
+        assert!(ids(Role::Guest).contains(&"chess"));
+        assert!(page(Role::Guest).contains(r#"class="tile int" data-app="chess" data-a2-open="embed" data-a2-src="https://chess-production-9c25f26e.up.railway.app/""#));
+        assert!(ICONS.iter().any(|(name, _)| *name == chess.icon));
+        assert!(!allowed_portal(
+            "https://chess-production-9c25f26e.up.railway.app.evil.example/"
+        ));
+    }
+
     #[test]
     fn the_aduc_view_opens_as_a_portal_window() {
         let aduc = APPS.iter().find(|a| a.id == "aduc").expect("aduc");
@@ -726,7 +757,10 @@ mod tests {
     /// A denied app is absent from the page, not hidden.
     #[test]
     fn a_role_sees_exactly_its_apps() {
-        assert_eq!(ids(Role::Guest), ["outlook", "teams", "paint", "surface"]);
+        assert_eq!(
+            ids(Role::Guest),
+            ["outlook", "teams", "paint", "surface", "chess"]
+        );
         let guest = page(Role::Guest);
         for denied in ["word", "excel", "onedrive", "sharepoint", "hub", "lab"] {
             assert!(
