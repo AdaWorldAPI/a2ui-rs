@@ -13,7 +13,7 @@ the rail at 32 px.
 | `workspace.png` | Arbeitsplatz (the desktop's own mark in the top bar) |
 | `aduc.png` | Active Directory (ADUC view of the portal). Drawn for this repository on 2026-11-26 in the style of the launcher design; not cut from it |
 | `word-docs.png` | Word-Dokumente (the portal's document windows). Drawn for this repository on 2026-11-26 by a script (Pillow: a page with text lines on a glass squircle); not a Microsoft mark |
-| `chess.png` | Schach (the stockfish-rs chess studio). Drawn for this repository on 2026-12-06 by a script (Pillow: a pawn on two board squares on a glass squircle); not cut from the launcher design |
+| `chess.png` | Schach (the stockfish-rs chess studio). Drawn for this repository on 2026-12-06 by a script (Pillow: a knight on two board squares on a glass squircle); not cut from the launcher design |
 | `m365/outlook.png` | Outlook |
 | `m365/teams.png` | Teams |
 | `m365/word.png` | Word |
