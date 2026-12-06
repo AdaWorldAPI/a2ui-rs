@@ -16,6 +16,9 @@ crate-type = ["cdylib", "rlib"]
 # scattering, tint, light) and the refraction kernel. The shader is fed from these types, and the in-browser
 # parity check compares the GPU against them.
 a2ui-paint = { path = "../a2ui-paint" }
+# The chess pieces (lathe profiles, knight head): the shader is fed the same numbers the
+# CPU solids are built from. Zero dependencies of its own.
+a2ui-solid = { path = "../a2ui-solid" }
 
 # The browser tier, target-gated like a2ui-graph's: a native build never sees
 # these, a wasm32 build always does. Raw WebGL2 through web-sys, no wgpu: the
@@ -33,6 +36,7 @@ features = [
     "WebGlBuffer",
     "WebGlFramebuffer",
     "WebGlProgram",
+    "WebGlRenderbuffer",
     "WebGlShader",
     "WebGlTexture",
     "WebGlUniformLocation",

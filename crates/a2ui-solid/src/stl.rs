@@ -1,4 +1,4 @@
-//! Binary STL output — the printer's format, written by hand.
+//! Binary STL — the printer's format, written (and read) by hand.
 //!
 //! Binary STL is 84 bytes of header plus 50 bytes per triangle, all
 //! little-endian. That is small enough that a dependency would cost more than
@@ -87,6 +87,127 @@ pub fn length_matches_header(stl: &[u8]) -> bool {
     }
 }
 
+/// A triangle soup read from binary STL: three positions per triangle and one
+/// normal per position (the facet normal, repeated), ready to upload as-is.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct StlMesh {
+    /// Vertex positions, three per triangle, in the file's units and axes.
+    pub positions: Vec<[f32; 3]>,
+    /// Unit normal per position.
+    pub normals: Vec<[f32; 3]>,
+}
+
+impl StlMesh {
+    /// Triangle count.
+    #[must_use]
+    pub fn tri_count(&self) -> usize {
+        self.positions.len() / 3
+    }
+
+    /// Axis-aligned bounds of the positions (`None` when empty).
+    #[must_use]
+    pub fn bounds(&self) -> Option<([f32; 3], [f32; 3])> {
+        let first = *self.positions.first()?;
+        Some(self.positions.iter().fold((first, first), |(lo, hi), p| {
+            (
+                [0, 1, 2].map(|i| lo[i].min(p[i])),
+                [0, 1, 2].map(|i| hi[i].max(p[i])),
+            )
+        }))
+    }
+}
+
+/// Why a buffer is not a binary STL this reader accepts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StlError {
+    /// Shorter than the 84-byte header.
+    TooShort,
+    /// The text format (begins with `solid` and its length does not match the
+    /// binary layout). Not read: convert to binary first.
+    Ascii,
+    /// Length is not `84 + 50·n` for the declared `n`.
+    Length {
+        /// Bytes present.
+        len: usize,
+        /// Triangles declared in the header.
+        declared: u32,
+    },
+    /// No triangles.
+    Empty,
+    /// A coordinate is NaN or infinite.
+    NonFinite,
+}
+
+impl std::fmt::Display for StlError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::TooShort => write!(f, "shorter than the 84-byte binary STL header"),
+            Self::Ascii => write!(f, "ASCII STL is not accepted, binary only"),
+            Self::Length { len, declared } => write!(
+                f,
+                "{len} bytes, but {declared} triangles need {}",
+                HEADER_BYTES + *declared as usize * TRI_BYTES
+            ),
+            Self::Empty => write!(f, "no triangles"),
+            Self::NonFinite => write!(f, "a coordinate is not finite"),
+        }
+    }
+}
+
+impl std::error::Error for StlError {}
+
+/// Read a binary STL. The length must be exactly `84 + 50·n` for the header's
+/// `n`; anything else (truncated, padded, ASCII) is refused rather than read
+/// partially. The geometry is returned as stored: no welding, no decimation,
+/// no reorientation. A facet normal that is not a unit vector is replaced by
+/// the normal of the triangle's winding.
+pub fn parse_binary_stl(bytes: &[u8]) -> Result<StlMesh, StlError> {
+    let ascii = bytes.starts_with(b"solid");
+    let Some(declared) = declared_tri_count(bytes) else {
+        return Err(if ascii {
+            StlError::Ascii
+        } else {
+            StlError::TooShort
+        });
+    };
+    if !length_matches_header(bytes) {
+        return Err(if ascii {
+            StlError::Ascii
+        } else {
+            StlError::Length {
+                len: bytes.len(),
+                declared,
+            }
+        });
+    }
+    if declared == 0 {
+        return Err(StlError::Empty);
+    }
+    let f = |o: usize| f32::from_le_bytes([bytes[o], bytes[o + 1], bytes[o + 2], bytes[o + 3]]);
+    let v = |o: usize| [f(o), f(o + 4), f(o + 8)];
+    let n = declared as usize;
+    let mut mesh = StlMesh {
+        positions: Vec::with_capacity(n * 3),
+        normals: Vec::with_capacity(n * 3),
+    };
+    for t in 0..n {
+        let o = HEADER_BYTES + t * TRI_BYTES;
+        let (stored, a, b, c) = (v(o), v(o + 12), v(o + 24), v(o + 36));
+        if [stored, a, b, c].iter().flatten().any(|x| !x.is_finite()) {
+            return Err(StlError::NonFinite);
+        }
+        let len = (stored[0] * stored[0] + stored[1] * stored[1] + stored[2] * stored[2]).sqrt();
+        let normal = if (len - 1.0).abs() < 1e-3 {
+            stored
+        } else {
+            face_normal(a, b, c)
+        };
+        mesh.positions.extend([a, b, c]);
+        mesh.normals.extend([normal; 3]);
+    }
+    Ok(mesh)
+}
+
 fn face_normal(a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> [f32; 3] {
     let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
     let ac = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
@@ -106,6 +227,90 @@ fn face_normal(a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> [f32; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two triangles by hand: the first with a stored unit normal, the
+    /// second with a zero normal the reader must rebuild from the winding.
+    fn two_triangles() -> Vec<u8> {
+        let mut b = vec![0u8; 80];
+        b[..4].copy_from_slice(b"test");
+        b.extend_from_slice(&2u32.to_le_bytes());
+        let tris: [[[f32; 3]; 4]; 2] = [
+            [
+                [0.0, 0.0, 1.0],
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+            ],
+            [
+                [0.0, 0.0, 0.0],
+                [0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.0, 0.0, 2.0],
+            ],
+        ];
+        for t in tris {
+            for v in t {
+                for c in v {
+                    b.extend_from_slice(&c.to_le_bytes());
+                }
+            }
+            b.extend_from_slice(&0u16.to_le_bytes());
+        }
+        b
+    }
+
+    #[test]
+    fn a_hand_built_two_triangle_file_reads_back() {
+        let bytes = two_triangles();
+        assert_eq!(bytes.len(), 84 + 2 * 50);
+        let m = parse_binary_stl(&bytes).unwrap();
+        assert_eq!(m.tri_count(), 2);
+        assert_eq!(m.positions[1], [1.0, 0.0, 0.0]);
+        assert_eq!(m.positions[5], [0.0, 0.0, 2.0]);
+        assert_eq!(m.normals[0], [0.0, 0.0, 1.0]);
+        // rebuilt from the winding: (0,1,0) x (0,0,2) points along +x
+        assert_eq!(m.normals[3], [1.0, 0.0, 0.0]);
+        assert_eq!(m.bounds(), Some(([0.0; 3], [1.0, 1.0, 2.0])));
+    }
+
+    #[test]
+    fn truncated_padded_ascii_and_empty_input_is_refused() {
+        let bytes = two_triangles();
+        assert_eq!(
+            parse_binary_stl(&bytes[..bytes.len() - 1]),
+            Err(StlError::Length {
+                len: 183,
+                declared: 2
+            })
+        );
+        let mut padded = bytes.clone();
+        padded.push(0);
+        assert!(matches!(
+            parse_binary_stl(&padded),
+            Err(StlError::Length { .. })
+        ));
+        assert_eq!(parse_binary_stl(&bytes[..40]), Err(StlError::TooShort));
+        let ascii = b"solid cube\n facet normal 0 0 1\n  outer loop\n   vertex 0 0 0\n   vertex 1 0 0\n   vertex 0 1 0\n  endloop\n endfacet\nendsolid cube\n";
+        assert_eq!(parse_binary_stl(ascii), Err(StlError::Ascii));
+        assert_eq!(parse_binary_stl(b"solid x"), Err(StlError::Ascii));
+        let mut empty = vec![0u8; 80];
+        empty.extend_from_slice(&0u32.to_le_bytes());
+        assert_eq!(parse_binary_stl(&empty), Err(StlError::Empty));
+        let mut nan = bytes;
+        nan[84 + 12..84 + 16].copy_from_slice(&f32::NAN.to_le_bytes());
+        assert_eq!(parse_binary_stl(&nan), Err(StlError::NonFinite));
+    }
+
+    /// The writer and the reader agree on what a file is.
+    #[test]
+    fn what_the_writer_writes_the_reader_reads() {
+        let facet = Facet::from_mm([20.0, 20.0, 10.0, 5.0, 0.0, 0.0]);
+        let s = crate::sdf::plate_with_bore(&facet);
+        let m = marching_tets(&s, s.bounds(), 2.0);
+        let back = parse_binary_stl(&to_binary_stl(&m, "rt")).unwrap();
+        assert_eq!(back.tri_count(), m.tri_count());
+        assert_eq!(back.positions[0], m.verts[m.tris[0][0] as usize]);
+    }
     use crate::mesh::marching_tets;
     use crate::rail::Facet;
     use crate::sdf::plate_with_bore;

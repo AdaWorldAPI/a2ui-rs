@@ -28,10 +28,11 @@
 //!   currently unbuildable — it requires the yanked `core2 0.4.0` — but even
 //!   without that, an SDF formulation makes the mesh-boolean robustness problem
 //!   not arise rather than be handled. See [`sdf`].
-//! - **No STL *import*.** Reading a mesh back gives triangles, not parameters;
-//!   a solid that arrived as STL cannot be edited by address, which is the only
-//!   thing this crate is for. Import belongs in a consumer that wants an opaque
-//!   fixture to position against.
+//! - **No STL import *as a solid*.** Reading a mesh back gives triangles, not
+//!   parameters; a solid that arrived as STL cannot be edited by address.
+//!   [`stl::parse_binary_stl`] exists for consumers that want an opaque mesh
+//!   to place and draw as-is (the chess scene's supplied piece meshes); it
+//!   returns a triangle soup, never a [`Solid`].
 //!
 //! # Status
 //!
@@ -61,6 +62,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod chess;
 pub mod mesh;
 pub mod rail;
 pub mod sdf;
@@ -68,8 +70,8 @@ pub mod stl;
 
 pub use mesh::{Mesh, marching_tets};
 pub use rail::{FACET_LEN, Facet, RAIL_COUNT, Rail};
-pub use sdf::{Solid, plate_with_bore, plate_with_bore_volume};
-pub use stl::to_binary_stl;
+pub use sdf::{Axis, Solid, plate_with_bore, plate_with_bore_volume};
+pub use stl::{StlError, StlMesh, parse_binary_stl, to_binary_stl};
 
 /// How many bytes the wire spends on parameters versus how many the derived
 /// mesh would cost, for one solid at one meshing resolution.
