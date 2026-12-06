@@ -7,7 +7,8 @@
 //! Pages: `/lab/optics` (one surface, calibration backgrounds, stages, both backends;
 //! `/lab/optics/drop` and `/lab/optics/drop-gl` open it on the droplet) and
 //! `/lab/optics/hub` (the Service Hub fixture of report-rs #208/#209: neutral cards and the
-//! Ruby-lit Dashboard card, native SVG/DOM composition).
+//! Ruby-lit Dashboard card, native SVG/DOM composition) and `/lab/optics/chess` (the
+//! reflective chess scene on the WebGL2 renderer, two fixed views, picking by square ordinal).
 //!
 //! Each map request computes only the map it names, off the async runtime, at most
 //! [`CONCURRENT_RENDERS`] at a time. Visual acceptance (gate G1b) is the operator's; the unit
@@ -32,6 +33,9 @@ const SURFACE_PAGE: &str = include_str!("surface.html");
 
 /// The Service Hub fixture (report-rs #208/#209) under the shared surface specification.
 const HUB_PAGE: &str = include_str!("hub.html");
+
+/// The chess scene: reflective board and pieces on the WebGL2 renderer, two fixed views.
+const CHESS_PAGE: &str = include_str!("chess.html");
 
 /// Largest map edge the server renders, px.
 const MAX_EDGE: u32 = 1600;
@@ -60,11 +64,16 @@ pub fn routes(app: Router) -> Router {
         .route("/lab/optics/surface/params", get(surface_params))
         .route("/lab/optics/rear", get(rear_map))
         .route("/lab/optics/hub", get(hub_page))
+        .route("/lab/optics/chess", get(chess_page))
         .route("/lab/optics/gl/{file}", get(gl_file))
 }
 
 async fn hub_page() -> Html<&'static str> {
     Html(HUB_PAGE)
+}
+
+async fn chess_page() -> Html<&'static str> {
+    Html(CHESS_PAGE)
 }
 
 /// The rear-light query: box size and the light (`hue`, `sat`, `halo`) at `strength`.
@@ -353,6 +362,45 @@ mod tests {
             gl_file_name("a2ui_optics_gl_bg.wasm"),
             Some("application/wasm")
         );
+    }
+
+    /// The chess page drives the shared renderer and names squares by the ordinal
+    /// the renderer picks; it has no geometry, optics or game logic of its own.
+    #[test]
+    fn the_chess_page_drives_the_renderer_by_address() {
+        assert!(CHESS_PAGE.contains("/lab/optics/gl/a2ui_optics_gl.js"));
+        assert!(CHESS_PAGE.contains("new mod.ChessRenderer"));
+        assert!(CHESS_PAGE.contains("r.pick("));
+        assert!(CHESS_PAGE.contains("data-view=\"top\""));
+        assert!(CHESS_PAGE.contains("data-view=\"iso\""));
+        for m in ["metal", "glass", "stone"] {
+            assert!(
+                CHESS_PAGE.contains(&format!("<option value=\"{m}\">")),
+                "{m}"
+            );
+        }
+        for f in [
+            "pawn.stl",
+            "knight.stl",
+            "bishop.stl",
+            "rook.stl",
+            "queen.stl",
+            "king-body.stl",
+            "king-cross.stl",
+        ] {
+            assert!(CHESS_PAGE.contains(f), "{f}");
+        }
+        for forbidden in [
+            "Math.sqrt",
+            "Math.hypot",
+            "Math.sin",
+            "Math.cos",
+            "getContext('webgl",
+            "createImageData",
+            "onclick=",
+        ] {
+            assert!(!CHESS_PAGE.contains(forbidden), "chess.html: {forbidden}");
+        }
     }
 
     /// The GPU page drives the shared renderer; it computes no optics in JavaScript.

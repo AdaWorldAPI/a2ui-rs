@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chess · Material Laboratory · a2ui</title>
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;height:100%}
+body{background:#1b1c1f;color:#e8e6e1;overflow:hidden;font:13px/1.4 ui-sans-serif,system-ui,sans-serif}
+#scene{position:absolute;left:0;top:0;width:calc(100% - 340px);height:100%;cursor:crosshair;touch-action:none}
+#panel{position:fixed;top:12px;right:12px;width:316px;padding:10px 14px;background:#f7f4ec;color:#1c1a17;
+  border:1px solid #d9d4c7;border-radius:10px;max-height:calc(100% - 24px);overflow:auto}
+#panel h1{font-size:15px;margin:0 0 4px}
+#panel h2{font-size:12px;margin:10px 0 2px;text-transform:uppercase;letter-spacing:.04em;color:#666}
+#panel p{margin:0 0 6px;color:#555}
+#panel label{display:block;margin:4px 0}
+#panel select,#panel input[type=text]{width:100%}
+#panel .row{display:flex;gap:6px}
+#panel button[aria-pressed=true]{font-weight:bold}
+#readout,#pickout{font:11.5px ui-monospace,monospace;white-space:pre-wrap;color:#333;word-break:break-all}
+@media (max-width:700px){#scene{width:100%;height:60%}#panel{top:auto;bottom:8px;left:8px;right:8px;width:auto;max-height:38%}}
+</style>
+<body>
+<canvas id="scene" aria-label="chess board"></canvas>
+<div id="panel">
+  <h1>Chess · reflective board</h1>
+  <p>Two fixed views. A click names a square by its ordinal (a1 = 0 … h8 = 63); two clicks give the
+  <code>move</code> action's argument bytes. No game logic here.</p>
+  <h2>View</h2>
+  <div class="row">
+    <button id="v-top" data-view="top" aria-pressed="true">Draufsicht</button>
+    <button id="v-iso" data-view="iso" aria-pressed="false">Isometrisch</button>
+  </div>
+  <h2>Material</h2>
+  <label><select id="material">
+    <option value="metal">Metal (silver / gunmetal)</option>
+    <option value="glass">Glass (clear / smoked)</option>
+    <option value="stone">Stone (marble / onyx)</option>
+  </select></label>
+  <h2>Position</h2>
+  <label>FEN <input type="text" id="fen" value="rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"></label>
+  <button id="apply">Set position</button>
+  <h2>Pick</h2>
+  <div id="pickout">click a square</div>
+  <h2>Pieces</h2>
+  <div id="meshes">SDF pieces</div>
+  <h2>Renderer</h2>
+  <div id="readout">loading…</div>
+</div>
+<script type="module">
+const $ = (s) => document.querySelector(s);
+const canvas = $('#scene');
+const out = $('#readout');
+// meshes: ?models=<base URL>, default /models/ (served by the host, not this crate)
+const base = new URLSearchParams(location.search).get('models') || '/models/';
+const PARTS = [
+  [1, 'pawn.stl'], [2, 'knight.stl'], [3, 'bishop.stl'], [4, 'rook.stl'], [5, 'queen.stl'],
+  [6, 'king-body.stl'], [6, 'king-cross.stl', true],
+];
+let r = null, queued = false, last = -1, picks = [];
+
+function schedule() {
+  if (queued || !r) return;
+  queued = true;
+  requestAnimationFrame(() => {
+    queued = false;
+    const ms = r.render(true);
+    if (ms >= 0) last = ms;
+    report();
+  });
+}
+
+function report() {
+  out.textContent =
+    'backend   ' + r.backend() + '\n' +
+    'init_ms   ' + r.init_ms.toFixed(1) + '\n' +
+    'frames    ' + r.frames + '\n' +
+    'last_ms   ' + (last >= 0 ? last.toFixed(1) : '–') + '\n' +
+    'steps     ' + r.steps + '\n' +
+    'float     ' + r.float_target;
+}
+
+function size() {
+  const dpr = window.devicePixelRatio || 1;
+  const b = canvas.getBoundingClientRect();
+  const w = Math.max(1, Math.round(b.width * dpr)), h = Math.max(1, Math.round(b.height * dpr));
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; schedule(); }
+}
+
+async function loadMeshes() {
+  const done = [], failed = [];
+  let kingBody = false;
+  for (const [role, file, part] of PARTS) {
+    if (part && !kingBody) { failed.push(file); continue; } // no body: the king stays SDF
+    try {
+      const res = await fetch(base + file);
+      if (!res.ok) throw new Error(res.status);
+      const bytes = new Uint8Array(await res.arrayBuffer());
+      const n = part ? r.load_piece_mesh_part(role, bytes) : r.load_piece_mesh(role, bytes);
+      done.push(file + ' (' + n + ' triangles)');
+      if (role === 6) kingBody = true;
+    } catch (e) {
+      failed.push(file);
+    }
+  }
+  $('#meshes').textContent = (done.length ? 'meshes from ' + base + ': ' + done.join(', ') : 'SDF pieces') +
+    (failed.length ? '\nSDF fallback for: ' + failed.join(', ') : '');
+  schedule();
+}
+
+async function start() {
+  const mod = await import('/lab/optics/gl/a2ui_optics_gl.js');
+  await mod.default({ module_or_path: '/lab/optics/gl/a2ui_optics_gl_bg.wasm' });
+  r = new mod.ChessRenderer(canvas);
+  size();
+  schedule();
+  loadMeshes();
+}
+
+for (const b of document.querySelectorAll('[data-view]')) {
+  b.addEventListener('click', () => {
+    if (!r || !r.set_view(b.dataset.view)) return;
+    for (const o of document.querySelectorAll('[data-view]')) o.setAttribute('aria-pressed', String(o === b));
+    picks = [];
+    $('#pickout').textContent = 'click a square';
+    schedule();
+  });
+}
+$('#material').addEventListener('change', (e) => { if (r && r.set_material(e.target.value)) schedule(); });
+$('#apply').addEventListener('click', () => {
+  if (!r) return;
+  try { r.set_position($('#fen').value); schedule(); } catch (e) { $('#pickout').textContent = 'FEN: ' + e; }
+});
+canvas.addEventListener('click', (e) => {
+  if (!r) return;
+  const b = canvas.getBoundingClientRect();
+  const sq = r.pick((e.clientX - b.left) * canvas.width / b.width, (e.clientY - b.top) * canvas.height / b.height);
+  if (sq < 0) { $('#pickout').textContent = 'off the board'; return; }
+  picks.push(sq);
+  if (picks.length === 1) {
+    $('#pickout').textContent = 'square ' + sq + '\n(pick the target)';
+  } else {
+    $('#pickout').textContent = 'square ' + sq + '\nmove args [' + picks[0] + ', ' + picks[1] + ', 0]';
+    picks = [];
+  }
+});
+window.addEventListener('resize', size);
+start().catch((e) => { out.textContent = 'renderer failed: ' + e; });
+</script>
