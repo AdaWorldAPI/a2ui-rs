@@ -4,8 +4,15 @@
 // a fixed path; no traced interior.
 in vec3 v_world;
 in vec3 v_nrm;
+in vec2 v_uv;
 uniform vec3 u_fwd;
 uniform int u_side;
+// "Model (as authored)": base colour = factor * texture (sRGB, decoded on sampling)
+uniform int u_model;
+uniform vec4 u_base[2];
+uniform int u_has_tex[2];
+uniform sampler2D u_tex0;
+uniform sampler2D u_tex1;
 out vec4 outColor;
 
 void main() {
@@ -16,7 +23,12 @@ void main() {
     vec3 r = reflect(rd, n);
     vec3 hl = vec3(pow(max(dot(r, u_light), 0.0), 80.0) * 2.0);
     vec3 col;
-    if (u_mode[u_side] == 0) {
+    if (u_model == 1) {
+        vec4 t = u_side == 0 ? texture(u_tex0, v_uv) : texture(u_tex1, v_uv);
+        vec3 alb = u_base[u_side].rgb * (u_has_tex[u_side] == 1 ? t.rgb : vec3(1.0));
+        float F = schlick(u_f0[u_side], c);
+        col = mix(alb * diffuse(n), env(r), F) + hl * F;
+    } else if (u_mode[u_side] == 0) {
         col = schlick3(u_color[u_side], c) * (env(r) + hl);
     } else if (u_mode[u_side] == 2) {
         float F = schlick(u_f0[u_side], c);

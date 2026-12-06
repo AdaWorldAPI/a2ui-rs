@@ -125,7 +125,7 @@ pub use web::SurfaceRenderer;
 #[cfg(target_arch = "wasm32")]
 mod web_chess;
 #[cfg(target_arch = "wasm32")]
-pub use web_chess::ChessRenderer;
+pub use web_chess::{ChessRenderer, GltfDoc};
 
 #[cfg(test)]
 mod tests {

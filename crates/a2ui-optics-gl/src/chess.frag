@@ -14,7 +14,7 @@ uniform vec4 u_blob_a[7]; // knight head: xyz = a (capsule) or centre (ellipsoid
 uniform vec4 u_blob_b[7]; // xyz = b or semi-axes, w = capsule radius
 uniform float u_blend;
 uniform int u_steps;
-uniform int u_meshed[6];  // 1 = this kind is drawn from its supplied mesh, not here
+uniform int u_meshed[12]; // 1 = this kind and colour is drawn from its supplied mesh, not here: [colour * 6 + kind - 1]
 uniform int u_pass;       // 0 everything; 1 the board's reflection term only; 2 all but it
 
 out vec4 outColor;
@@ -95,7 +95,7 @@ float map(vec3 p, out int id) {
         float edge = 0.5 - max(abs(p.x - cc.x), abs(p.y - cc.y));
         bound = max(edge, 0.0) + 0.02;
         int code = u_board[sq];
-        if (code != 0 && u_meshed[(code & 7) - 1] == 0) {
+        if (code != 0 && u_meshed[(code & 7) - 1 + (code >= 8 ? 6 : 0)] == 0) {
             float dp = pieceDist(code & 7, local(p, sq, code));
             if (dp < d && dp < bound) { id = 1 + sq; return dp; }
         }

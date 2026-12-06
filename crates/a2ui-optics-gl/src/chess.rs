@@ -228,6 +228,10 @@ pub enum Material {
     Glass,
     /// Polished stone: marble and onyx (diffuse plus specular).
     Stone,
+    /// Supplied meshes as authored: their base colour (factor and texture) under
+    /// simple lighting, with the board's reflection. Pieces still on the SDF
+    /// fall back to the stone look.
+    Model,
 }
 
 impl Material {
@@ -238,6 +242,7 @@ impl Material {
             "metal" => Some(Self::Metal),
             "glass" => Some(Self::Glass),
             "stone" => Some(Self::Stone),
+            "model" => Some(Self::Model),
             _ => None,
         }
     }
@@ -307,7 +312,7 @@ pub fn piece_materials(m: Material) -> [PieceMaterial; 2] {
                 },
             ]
         }
-        Material::Stone => {
+        Material::Stone | Material::Model => {
             let s = PieceMaterial {
                 mode: 2,
                 f0: f0_of(stone_ior),
@@ -326,6 +331,23 @@ pub fn piece_materials(m: Material) -> [PieceMaterial; 2] {
             ]
         }
     }
+}
+
+/// A point of a Y-up mesh (glTF) in the scene's Z-up axes: `(x, y, z) → (x, −z, y)`,
+/// a rotation, so winding is kept.
+#[must_use]
+pub fn yup_to_zup(p: [f32; 3]) -> [f32; 3] {
+    [p[0], -p[2], p[1]]
+}
+
+/// Bounds of a Y-up mesh in the scene's Z-up axes.
+#[must_use]
+pub fn yup_bounds_to_zup(bounds: ([f32; 3], [f32; 3])) -> ([f32; 3], [f32; 3]) {
+    let (a, b) = (yup_to_zup(bounds.0), yup_to_zup(bounds.1));
+    (
+        [0, 1, 2].map(|i| a[i].min(b[i])),
+        [0, 1, 2].map(|i| a[i].max(b[i])),
+    )
 }
 
 /// The lathe profiles packed for the shader: `6 × MAX_PROFILE` points (padded
@@ -391,6 +413,14 @@ pub fn mesh_placement(kind: Kind, bounds: ([f32; 3], [f32; 3])) -> Option<MeshPl
         scale = MAX_FOOTPRINT / reach;
     }
     Some(MeshPlacement { origin, scale })
+}
+
+/// [`mesh_placement`] for a Y-up mesh with `bounds` in its own axes. The placement
+/// is expressed in the Z-up frame the shader converts the vertices into
+/// (`origin` is subtracted after the conversion).
+#[must_use]
+pub fn mesh_placement_yup(kind: Kind, bounds: ([f32; 3], [f32; 3])) -> Option<MeshPlacement> {
+    mesh_placement(kind, yup_bounds_to_zup(bounds))
 }
 
 /// The knight head packed for the shader: per blob `(a or centre, type)` and
@@ -517,6 +547,45 @@ mod tests {
     }
 
     #[test]
+    fn y_up_meshes_stand_on_the_board_by_a_rotation() {
+        assert_eq!(yup_to_zup([1.0, 2.0, 3.0]), [1.0, -3.0, 2.0]);
+        // up stays up, and x × y = z is kept (a rotation, so winding survives)
+        let (x, y, z) = (
+            yup_to_zup([1.0, 0.0, 0.0]),
+            yup_to_zup([0.0, 1.0, 0.0]),
+            yup_to_zup([0.0, 0.0, 1.0]),
+        );
+        assert_eq!(y, [0.0, 0.0, 1.0], "glTF up is the board's up");
+        let cross = [
+            x[1] * y[2] - x[2] * y[1],
+            x[2] * y[0] - x[0] * y[2],
+            x[0] * y[1] - x[1] * y[0],
+        ];
+        assert_eq!(cross, z);
+        // a 1.5-square-high knight, 0.7 wide, base on y = 0 and centred
+        let b = ([-0.35, 0.0, -0.35], [0.36, 1.5, 0.35]);
+        let pl = mesh_placement_yup(Kind::Knight, b).unwrap();
+        assert!(
+            pl.origin
+                .iter()
+                .zip([0.005, 0.0, 0.0])
+                .all(|(a, b)| (a - b).abs() < 1e-6),
+            "centre of the footprint, base at z = 0: {:?}",
+            pl.origin
+        );
+        assert!((1.5 * pl.scale - nominal_height(Kind::Knight)).abs() < 1e-5);
+    }
+
+    #[test]
+    fn model_is_a_material_and_falls_back_to_stone_for_the_sdf() {
+        assert_eq!(Material::parse("model"), Some(Material::Model));
+        assert_eq!(
+            piece_materials(Material::Model),
+            piece_materials(Material::Stone)
+        );
+    }
+
+    #[test]
     fn a_supplied_mesh_is_placed_at_the_pieces_height_on_a_centred_base() {
         // a 30 mm tall pawn standing on z = 5, centred at (10, -2)
         let pl = mesh_placement(Kind::Pawn, ([4.0, -8.0, 5.0], [16.0, 4.0, 35.0])).unwrap();
@@ -552,6 +621,11 @@ mod tests {
         ] {
             assert!(CHESS_FRAGMENT.contains(line), "chess.frag lacks: {line}");
         }
+        // the shader's Y-up conversion is the Rust one, and meshes are per colour
+        assert!(CHESS_MESH_VERTEX.contains("vec3(v.x, -v.z, v.y)"));
+        assert!(CHESS_FRAGMENT.contains("u_meshed[12]"));
+        assert!(CHESS_FRAGMENT.contains("u_meshed[(code & 7) - 1 + (code >= 8 ? 6 : 0)]"));
+        assert!(CHESS_MESH_FRAGMENT.contains("u_model == 1"));
         for src in [CHESS_FRAGMENT, CHESS_MESH_FRAGMENT, CHESS_MESH_VERTEX] {
             assert!(src.starts_with("#version 300 es"), "version first");
         }

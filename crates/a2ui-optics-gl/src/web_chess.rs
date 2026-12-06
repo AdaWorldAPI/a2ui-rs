@@ -6,17 +6,21 @@
 //! mesh was supplied for that kind ([`ChessRenderer::load_piece_mesh`]); a
 //! supplied mesh is uploaded unchanged and only placed by uniforms.
 
+use std::rc::Rc;
+
 use a2ui_solid::chess::Kind;
+use a2ui_solid::gltf::{Gltf, GltfError, GltfImage, GltfNodeMesh, parse_glb, parse_gltf};
 use a2ui_solid::stl::parse_binary_stl;
 use wasm_bindgen::prelude::*;
 use web_sys::{
-    HtmlCanvasElement, WebGl2RenderingContext as Gl, WebGlFramebuffer, WebGlProgram,
+    HtmlCanvasElement, WebGl2RenderingContext as Gl, WebGlBuffer, WebGlFramebuffer, WebGlProgram,
     WebGlRenderbuffer, WebGlShader, WebGlTexture, WebGlVertexArrayObject,
 };
 
 use crate::chess::{
     Board, Material, START_FEN, View, Viewport, board_from_bytes, camera, mesh_placement,
     packed_knight, packed_profiles, parse_fen, pick, piece_materials, square_center,
+    yup_bounds_to_zup,
 };
 use crate::{CHESS_BLIT, CHESS_FRAGMENT, CHESS_MESH_FRAGMENT, CHESS_MESH_VERTEX, VERTEX_SHADER};
 
@@ -57,10 +61,16 @@ fn link(gl: &Gl, vs: &str, fs: &str, attribs: &[&str]) -> Result<WebGlProgram, J
     Ok(p)
 }
 
-/// One uploaded mesh part.
+/// One uploaded mesh part. Shared (`Rc`) when both colours use it.
 struct GpuMesh {
     vao: WebGlVertexArrayObject,
+    buffers: Vec<WebGlBuffer>,
+    /// Vertices, or indices when `indexed`.
     count: i32,
+    indexed: bool,
+    /// Y-up (glTF): the shader turns it to the scene's axes.
+    yup: bool,
+    /// In the scene's Z-up axes (what [`mesh_placement`] takes).
     bounds: ([f32; 3], [f32; 3]),
 }
 
@@ -81,7 +91,13 @@ pub struct ChessRenderer {
     mesh: WebGlProgram,
     blit: WebGlProgram,
     empty_vao: WebGlVertexArrayObject,
-    meshes: [Vec<GpuMesh>; 6],
+    /// `[colour][kind - 1]`; colour 0 white, 1 black.
+    meshes: [[Vec<Rc<GpuMesh>>; 6]; 2],
+    /// Base-colour factor of the last glTF mesh loaded for each colour.
+    base_color: [Option<[f32; 4]>; 2],
+    /// Base-colour texture per colour (sRGB), with a 1x1 white for the rest.
+    textures: [Option<WebGlTexture>; 2],
+    white: WebGlTexture,
     target: Option<Target>,
     float_target: bool,
     board: Board,
@@ -115,12 +131,25 @@ impl ChessRenderer {
             &gl,
             CHESS_MESH_VERTEX,
             CHESS_MESH_FRAGMENT,
-            &["a_pos", "a_nrm"],
+            &["a_pos", "a_nrm", "a_uv"],
         )?;
         let blit = link(&gl, VERTEX_SHADER, CHESS_BLIT, &[])?;
         let empty_vao = gl
             .create_vertex_array()
             .ok_or_else(|| err("create_vertex_array"))?;
+        let white = gl.create_texture().ok_or_else(|| err("create_texture"))?;
+        gl.bind_texture(Gl::TEXTURE_2D, Some(&white));
+        gl.tex_image_2d_with_i32_and_i32_and_i32_and_format_and_type_and_opt_u8_array(
+            Gl::TEXTURE_2D,
+            0,
+            Gl::RGBA8 as i32,
+            1,
+            1,
+            0,
+            Gl::RGBA,
+            Gl::UNSIGNED_BYTE,
+            Some(&[255, 255, 255, 255]),
+        )?;
         let float_target = gl
             .get_extension("EXT_color_buffer_float")
             .ok()
@@ -134,6 +163,9 @@ impl ChessRenderer {
             blit,
             empty_vao,
             meshes: Default::default(),
+            base_color: [None; 2],
+            textures: [None, None],
+            white,
             target: None,
             float_target,
             board: parse_fen(START_FEN).unwrap_or([0; 64]),
@@ -210,7 +242,8 @@ impl ChessRenderer {
         })
     }
 
-    /// `"metal"`, `"glass"` or `"stone"`; false (and no change) otherwise.
+    /// `"metal"`, `"glass"`, `"stone"` or `"model"` (supplied meshes as authored);
+    /// false (and no change) otherwise.
     pub fn set_material(&mut self, preset: &str) -> bool {
         Material::parse(preset).is_some_and(|m| {
             self.set(|s| s.material = m);
@@ -224,33 +257,132 @@ impl ChessRenderer {
     }
 
     /// Replace the mesh of piece `role` (`1..=6`, pawn knight bishop rook queen
-    /// king) with a binary STL. Returns its triangle count.
+    /// king), for both colours, with a binary STL. Returns its triangle count.
     pub fn load_piece_mesh(&mut self, role: u8, stl: &[u8]) -> Result<u32, JsValue> {
         let k = Kind::from_code(role).ok_or_else(|| err("role must be 1..=6"))?;
-        let part = self.upload(stl)?;
+        let part = Rc::new(self.upload_stl(stl)?);
         let n = part.count as u32 / 3;
-        self.meshes[k as usize - 1] = vec![part];
+        self.release_slot(k, 2);
+        for colour in &mut self.meshes {
+            colour[k as usize - 1] = vec![part.clone()];
+        }
         self.dirty = true;
         Ok(n)
     }
 
     /// Add one more part to piece `role` (the king's cross, for a set that ships
-    /// it separately). All parts of a role are placed together.
+    /// it separately), for both colours. All parts of a role are placed together.
     pub fn load_piece_mesh_part(&mut self, role: u8, stl: &[u8]) -> Result<u32, JsValue> {
         let k = Kind::from_code(role).ok_or_else(|| err("role must be 1..=6"))?;
-        let part = self.upload(stl)?;
+        let part = Rc::new(self.upload_stl(stl)?);
         let n = part.count as u32 / 3;
-        self.meshes[k as usize - 1].push(part);
+        for colour in &mut self.meshes {
+            colour[k as usize - 1].push(part.clone());
+        }
         self.dirty = true;
         Ok(n)
     }
 
-    /// Back to the SDF pieces for every kind.
-    pub fn clear_piece_meshes(&mut self) {
-        for parts in &mut self.meshes {
-            for p in parts.drain(..) {
-                self.gl.delete_vertex_array(Some(&p.vao));
+    /// Replace the mesh of piece `role` for `color` (`0` white, `1` black, `2` both)
+    /// with the glTF node `node` of `doc` (an empty name: the first node that has
+    /// a mesh, for a one-piece file). The mesh is Y-up and re-centred by the
+    /// reader; its base-colour factor is remembered for the "model" material.
+    /// Returns its triangle count.
+    pub fn load_piece_gltf(
+        &mut self,
+        role: u8,
+        color: u8,
+        doc: &GltfDoc,
+        node: &str,
+    ) -> Result<u32, JsValue> {
+        let k = Kind::from_code(role).ok_or_else(|| err("role must be 1..=6"))?;
+        if color > 2 {
+            return Err(err("color must be 0 (white), 1 (black) or 2 (both)"));
+        }
+        let m = doc.mesh(node).map_err(|e| err(e.to_string()))?;
+        let part = Rc::new(self.upload_gltf(&m)?);
+        let n = m.tri_count() as u32;
+        self.release_slot(k, color);
+        let colours: &[usize] = match color {
+            0 => &[0],
+            1 => &[1],
+            _ => &[0, 1],
+        };
+        for &c in colours {
+            self.meshes[c][k as usize - 1] = vec![part.clone()];
+            self.base_color[c] = Some(m.material.base_color);
+        }
+        self.dirty = true;
+        Ok(n)
+    }
+
+    /// The base-colour texture of `color`'s glTF meshes (`0` white, `1` black,
+    /// `2` both): `rgba` is `w * h * 4` bytes, top row first, sRGB-encoded, as
+    /// `getImageData` returns it. Mip-mapped and trilinear.
+    pub fn set_piece_texture(
+        &mut self,
+        color: u8,
+        rgba: &[u8],
+        w: u32,
+        h: u32,
+    ) -> Result<(), JsValue> {
+        if color > 2 {
+            return Err(err("color must be 0 (white), 1 (black) or 2 (both)"));
+        }
+        if w == 0 || h == 0 || rgba.len() != w as usize * h as usize * 4 {
+            return Err(err("rgba must be w * h * 4 bytes"));
+        }
+        let gl = &self.gl;
+        let tex = gl.create_texture().ok_or_else(|| err("create_texture"))?;
+        gl.bind_texture(Gl::TEXTURE_2D, Some(&tex));
+        gl.pixel_storei(Gl::UNPACK_ALIGNMENT, 1);
+        gl.tex_image_2d_with_i32_and_i32_and_i32_and_format_and_type_and_opt_u8_array(
+            Gl::TEXTURE_2D,
+            0,
+            Gl::SRGB8_ALPHA8 as i32,
+            w as i32,
+            h as i32,
+            0,
+            Gl::RGBA,
+            Gl::UNSIGNED_BYTE,
+            Some(rgba),
+        )?;
+        gl.generate_mipmap(Gl::TEXTURE_2D);
+        gl.tex_parameteri(
+            Gl::TEXTURE_2D,
+            Gl::TEXTURE_MIN_FILTER,
+            Gl::LINEAR_MIPMAP_LINEAR as i32,
+        );
+        gl.tex_parameteri(Gl::TEXTURE_2D, Gl::TEXTURE_MAG_FILTER, Gl::LINEAR as i32);
+        for c in 0..2usize {
+            if (color == 2 || usize::from(color) == c)
+                && let Some(old) = self.textures[c].replace(tex.clone())
+                // both colours may hold one texture: delete it once
+                && self.textures[1 - c].as_ref() != Some(&old)
+            {
+                self.gl.delete_texture(Some(&old));
             }
+        }
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// Back to the SDF pieces for every kind and colour (textures dropped too).
+    pub fn clear_piece_meshes(&mut self) {
+        for c in 0..2 {
+            for k in 0..6 {
+                for p in std::mem::take(&mut self.meshes[c][k]) {
+                    self.free_mesh(p);
+                }
+            }
+        }
+        self.base_color = [None; 2];
+        let [t0, t1] = std::mem::take(&mut self.textures);
+        for t in [t0.clone(), t1.filter(|t| Some(t) != t0.as_ref())]
+            .into_iter()
+            .flatten()
+        {
+            self.gl.delete_texture(Some(&t));
         }
         self.dirty = true;
     }
@@ -310,29 +442,102 @@ impl ChessRenderer {
         }
     }
 
-    fn upload(&self, stl: &[u8]) -> Result<GpuMesh, JsValue> {
+    fn upload_stl(&self, stl: &[u8]) -> Result<GpuMesh, JsValue> {
         let m = parse_binary_stl(stl).map_err(|e| err(e.to_string()))?;
         let bounds = m.bounds().ok_or_else(|| err("empty mesh"))?;
+        self.upload(&m.positions, &m.normals, &[], None, false, bounds)
+    }
+
+    fn upload_gltf(&self, m: &GltfNodeMesh) -> Result<GpuMesh, JsValue> {
+        let bounds = m.bounds().ok_or_else(|| err("empty mesh"))?;
+        self.upload(
+            &m.positions,
+            &m.normals,
+            &m.uvs,
+            Some(&m.indices),
+            true,
+            yup_bounds_to_zup(bounds),
+        )
+    }
+
+    /// Positions and normals (and uvs, when present) as attributes 0, 1, 2; an
+    /// index list makes the draw indexed. Nothing is changed on the way in.
+    fn upload(
+        &self,
+        positions: &[[f32; 3]],
+        normals: &[[f32; 3]],
+        uvs: &[[f32; 2]],
+        indices: Option<&[u32]>,
+        yup: bool,
+        bounds: ([f32; 3], [f32; 3]),
+    ) -> Result<GpuMesh, JsValue> {
         let gl = &self.gl;
         let vao = gl
             .create_vertex_array()
             .ok_or_else(|| err("create_vertex_array"))?;
         gl.bind_vertex_array(Some(&vao));
-        for (loc, data) in [(0u32, &m.positions), (1u32, &m.normals)] {
-            let flat: Vec<f32> = data.iter().flatten().copied().collect();
+        let mut buffers = Vec::new();
+        let flat3 = |d: &[[f32; 3]]| d.iter().flatten().copied().collect::<Vec<f32>>();
+        let flat2 = |d: &[[f32; 2]]| d.iter().flatten().copied().collect::<Vec<f32>>();
+        let mut attrs: Vec<(u32, i32, Vec<f32>)> =
+            vec![(0, 3, flat3(positions)), (1, 3, flat3(normals))];
+        if !uvs.is_empty() {
+            attrs.push((2, 2, flat2(uvs)));
+        }
+        for (loc, size, flat) in attrs {
             let buf = gl.create_buffer().ok_or_else(|| err("create_buffer"))?;
             gl.bind_buffer(Gl::ARRAY_BUFFER, Some(&buf));
             let arr = js_sys::Float32Array::from(flat.as_slice());
             gl.buffer_data_with_array_buffer_view(Gl::ARRAY_BUFFER, &arr, Gl::STATIC_DRAW);
             gl.enable_vertex_attrib_array(loc);
-            gl.vertex_attrib_pointer_with_i32(loc, 3, Gl::FLOAT, false, 0, 0);
+            gl.vertex_attrib_pointer_with_i32(loc, size, Gl::FLOAT, false, 0, 0);
+            buffers.push(buf);
         }
+        let count = match indices {
+            Some(ix) => {
+                let buf = gl.create_buffer().ok_or_else(|| err("create_buffer"))?;
+                gl.bind_buffer(Gl::ELEMENT_ARRAY_BUFFER, Some(&buf));
+                let arr = js_sys::Uint32Array::from(ix);
+                gl.buffer_data_with_array_buffer_view(
+                    Gl::ELEMENT_ARRAY_BUFFER,
+                    &arr,
+                    Gl::STATIC_DRAW,
+                );
+                buffers.push(buf);
+                ix.len()
+            }
+            None => positions.len(),
+        };
         gl.bind_vertex_array(None);
         Ok(GpuMesh {
             vao,
-            count: m.positions.len() as i32,
+            buffers,
+            count: count as i32,
+            indexed: indices.is_some(),
+            yup,
             bounds,
         })
+    }
+
+    /// Drop the GPU side of a mesh part nobody else holds.
+    fn free_mesh(&self, part: Rc<GpuMesh>) {
+        if let Ok(p) = Rc::try_unwrap(part) {
+            self.gl.delete_vertex_array(Some(&p.vao));
+            for b in &p.buffers {
+                self.gl.delete_buffer(Some(b));
+            }
+        }
+    }
+
+    /// Free what a load into `(kind, color)` replaces (`color` 2: both).
+    fn release_slot(&mut self, k: Kind, color: u8) {
+        for c in 0..2usize {
+            if color == 2 || usize::from(color) == c {
+                for p in std::mem::take(&mut self.meshes[c][k as usize - 1]) {
+                    self.free_mesh(p);
+                }
+            }
+        }
     }
 
     fn ensure_target(&mut self, size: [u32; 2]) -> Result<(), JsValue> {
@@ -439,6 +644,7 @@ impl ChessRenderer {
         let meshed: Vec<i32> = self
             .meshes
             .iter()
+            .flatten()
             .map(|m| i32::from(!m.is_empty()))
             .collect();
         gl.uniform1iv_with_i32_array(l("u_meshed").as_ref(), &meshed);
@@ -453,11 +659,33 @@ impl ChessRenderer {
         self.common(p, size);
         let l = |n: &str| gl.get_uniform_location(p, n);
         gl.uniform1f(l("u_mirror").as_ref(), mirror);
+        let model = self.material == Material::Model;
+        gl.uniform1i(l("u_model").as_ref(), i32::from(model));
+        // the fallback albedo (stone) where no glTF material was loaded
+        let [w, b] = piece_materials(self.material);
+        let base = |c: usize, fallback: [f32; 3]| {
+            self.base_color[c].unwrap_or([fallback[0], fallback[1], fallback[2], 1.0])
+        };
+        let (bw, bb) = (base(0, w.color), base(1, b.color));
+        gl.uniform4fv_with_f32_array(
+            l("u_base").as_ref(),
+            &[bw[0], bw[1], bw[2], bw[3], bb[0], bb[1], bb[2], bb[3]],
+        );
+        let has = [0, 1].map(|c| i32::from(self.textures[c].is_some()));
+        gl.uniform1iv_with_i32_array(l("u_has_tex").as_ref(), &has);
+        for c in 0..2usize {
+            gl.active_texture(Gl::TEXTURE0 + c as u32);
+            let t = self.textures[c].as_ref().unwrap_or(&self.white);
+            gl.bind_texture(Gl::TEXTURE_2D, Some(t));
+            gl.uniform1i(l(&format!("u_tex{c}")).as_ref(), c as i32);
+        }
+        gl.active_texture(Gl::TEXTURE0);
         for (sq, &code) in self.board.iter().enumerate() {
             let Some(kind) = Kind::from_code(code & 7) else {
                 continue;
             };
-            let parts = &self.meshes[kind as usize - 1];
+            let black = code >= 8;
+            let parts = &self.meshes[usize::from(black)][kind as usize - 1];
             let Some(first) = parts.first() else {
                 continue;
             };
@@ -470,11 +698,15 @@ impl ChessRenderer {
             let Some(pl) = mesh_placement(kind, bounds) else {
                 continue;
             };
-            let black = code >= 8;
             gl.uniform3fv_with_f32_array(l("u_origin").as_ref(), &pl.origin);
             gl.uniform1f(l("u_scale").as_ref(), pl.scale);
             gl.uniform3fv_with_f32_array(l("u_place").as_ref(), &square_center(sq as u8));
-            let flip = if black && kind == Kind::Knight {
+            // one mesh for both colours: the black knight turns to face the other way;
+            // a set with its own black mesh is drawn as authored
+            let shared = self.meshes[0][kind as usize - 1]
+                .first()
+                .is_some_and(|w| Rc::ptr_eq(first, w));
+            let flip = if black && kind == Kind::Knight && shared {
                 -1.0
             } else {
                 1.0
@@ -482,8 +714,13 @@ impl ChessRenderer {
             gl.uniform1f(l("u_flip").as_ref(), flip);
             gl.uniform1i(l("u_side").as_ref(), i32::from(black));
             for m in parts {
+                gl.uniform1i(l("u_yup").as_ref(), i32::from(m.yup));
                 gl.bind_vertex_array(Some(&m.vao));
-                gl.draw_arrays(Gl::TRIANGLES, 0, m.count);
+                if m.indexed {
+                    gl.draw_elements_with_i32(Gl::TRIANGLES, m.count, Gl::UNSIGNED_INT, 0);
+                } else {
+                    gl.draw_arrays(Gl::TRIANGLES, 0, m.count);
+                }
             }
         }
     }
@@ -495,7 +732,7 @@ impl ChessRenderer {
         gl.viewport(0, 0, size[0] as i32, size[1] as i32);
         gl.disable(Gl::CULL_FACE);
         gl.disable(Gl::BLEND);
-        let any_mesh = self.meshes.iter().any(|m| !m.is_empty());
+        let any_mesh = self.meshes.iter().flatten().any(|m| !m.is_empty());
         if any_mesh {
             // 1. the meshes mirrored through the board's top (the reflection)
             gl.clear_color(0.0, 0.0, 0.0, 0.0);
@@ -532,5 +769,71 @@ impl ChessRenderer {
         gl.bind_texture(Gl::TEXTURE_2D, Some(&t.color));
         gl.uniform1i(gl.get_uniform_location(&self.blit, "u_scene").as_ref(), 0);
         gl.draw_arrays(Gl::TRIANGLES, 0, 3);
+    }
+}
+
+/// A parsed glTF document (a `.glb`, or a `.gltf` with its `.bin`), kept so each
+/// piece is read from it by node name without parsing again.
+#[wasm_bindgen]
+pub struct GltfDoc {
+    inner: Gltf,
+}
+
+impl GltfDoc {
+    /// The node's mesh; an empty name is the first node that has one.
+    fn mesh(&self, node: &str) -> Result<GltfNodeMesh, GltfError> {
+        if node.is_empty() {
+            self.inner.first_mesh_node()
+        } else {
+            self.inner.node(node)
+        }
+    }
+}
+
+#[wasm_bindgen]
+impl GltfDoc {
+    /// Read a binary glTF. Refuses anything the reader does not understand.
+    pub fn from_glb(bytes: &[u8]) -> Result<GltfDoc, JsValue> {
+        parse_glb(bytes)
+            .map(|inner| Self { inner })
+            .map_err(|e| err(e.to_string()))
+    }
+
+    /// Read a `.gltf` from its JSON text and its `.bin` bytes.
+    pub fn from_gltf(json: &str, bin: &[u8]) -> Result<GltfDoc, JsValue> {
+        parse_gltf(json, bin)
+            .map(|inner| Self { inner })
+            .map_err(|e| err(e.to_string()))
+    }
+
+    /// The node names, document order.
+    pub fn nodes(&self) -> Vec<String> {
+        self.inner
+            .node_names()
+            .into_iter()
+            .map(String::from)
+            .collect()
+    }
+
+    /// The URI of the node's base-colour texture, if it is a file reference.
+    pub fn texture_uri(&self, node: &str) -> Option<String> {
+        match self.mesh(node).ok()?.material.texture? {
+            GltfImage::Uri(u) => Some(u),
+            GltfImage::Embedded { .. } => None,
+        }
+    }
+
+    /// The encoded bytes of the node's base-colour texture, if embedded in the file.
+    pub fn texture_bytes(&self, node: &str) -> Option<Vec<u8>> {
+        let img = self.mesh(node).ok()?.material.texture?;
+        self.inner.image_bytes(&img).map(<[u8]>::to_vec)
+    }
+
+    /// The MIME type of an embedded texture (`image/png`, `image/jpeg`), if declared.
+    pub fn texture_mime(&self, node: &str) -> Option<String> {
+        match self.mesh(node).ok()?.material.texture? {
+            GltfImage::Embedded { mime, .. } => mime,
+            GltfImage::Uri(_) => None,
+        }
     }
 }
