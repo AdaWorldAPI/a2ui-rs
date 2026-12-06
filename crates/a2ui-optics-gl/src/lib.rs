@@ -96,10 +96,36 @@ pub fn canvas_size(s: &Surface) -> (u32, u32) {
     (w + 2 * CANVAS_MARGIN, h + 2 * CANVAS_MARGIN)
 }
 
+pub mod chess;
+
+/// The chess scene's ray-marching shader: board, reflections, and every piece
+/// without a supplied mesh (GLSL ES 3.00).
+pub const CHESS_FRAGMENT: &str = concat!(
+    include_str!("chess_common.glsl"),
+    include_str!("chess.frag")
+);
+
+/// Vertex shader for a supplied piece mesh (placed on its square, or mirrored
+/// through the board's top for the reflection).
+pub const CHESS_MESH_VERTEX: &str = include_str!("chess_mesh.vert");
+
+/// Fragment shader for a supplied piece mesh.
+pub const CHESS_MESH_FRAGMENT: &str = concat!(
+    include_str!("chess_common.glsl"),
+    include_str!("chess_mesh.frag")
+);
+
+/// Linear scene to display.
+pub const CHESS_BLIT: &str = include_str!("chess_blit.frag");
+
 #[cfg(target_arch = "wasm32")]
 mod web;
 #[cfg(target_arch = "wasm32")]
 pub use web::SurfaceRenderer;
+#[cfg(target_arch = "wasm32")]
+mod web_chess;
+#[cfg(target_arch = "wasm32")]
+pub use web_chess::ChessRenderer;
 
 #[cfg(test)]
 mod tests {
