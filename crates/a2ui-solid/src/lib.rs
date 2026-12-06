@@ -63,11 +63,13 @@
 #![forbid(unsafe_code)]
 
 pub mod chess;
+pub mod gltf;
 pub mod mesh;
 pub mod rail;
 pub mod sdf;
 pub mod stl;
 
+pub use gltf::{Gltf, GltfError, GltfImage, GltfMaterial, GltfNodeMesh, parse_glb, parse_gltf};
 pub use mesh::{Mesh, marching_tets};
 pub use rail::{FACET_LEN, Facet, RAIL_COUNT, Rail};
 pub use sdf::{Axis, Solid, plate_with_bore, plate_with_bore_volume};
