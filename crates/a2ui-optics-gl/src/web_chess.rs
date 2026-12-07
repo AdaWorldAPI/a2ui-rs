@@ -19,7 +19,7 @@ use web_sys::{
 
 use crate::chess::{
     Board, Material, START_FEN, View, Viewport, board_from_bytes, camera, mesh_placement,
-    packed_knight, packed_profiles, parse_fen, pick, piece_materials, square_center,
+    packed_knight, packed_profiles, parse_fen, pick, piece_materials, square_center, stand_fit,
     yup_bounds_to_zup,
 };
 use crate::{CHESS_BLIT, CHESS_FRAGMENT, CHESS_MESH_FRAGMENT, CHESS_MESH_VERTEX, VERTEX_SHADER};
@@ -276,7 +276,7 @@ impl ChessRenderer {
         Ok(())
     }
 
-    /// `"top"` or `"iso"`; false (and no change) otherwise.
+    /// `"top"`, `"iso"` or `"side"`; false (and no change) otherwise.
     pub fn set_view(&mut self, view: &str) -> bool {
         View::parse(view).is_some_and(|v| {
             self.set(|s| s.view = v);
@@ -734,6 +734,12 @@ impl ChessRenderer {
         self.common(p, size);
         let l = |n: &str| gl.get_uniform_location(p, n);
         gl.uniform1f(l("u_mirror").as_ref(), mirror);
+        let stand = if self.view.stands_pieces() {
+            stand_fit()
+        } else {
+            (0.0, 0.0)
+        };
+        gl.uniform2f(l("u_stand").as_ref(), stand.0, stand.1);
         let model = self.material == Material::Model;
         gl.uniform1i(l("u_model").as_ref(), i32::from(model));
         // the fallback albedo (stone) where no glTF material was loaded
@@ -828,7 +834,10 @@ impl ChessRenderer {
             gl.clear(Gl::COLOR_BUFFER_BIT | Gl::DEPTH_BUFFER_BIT);
             gl.enable(Gl::DEPTH_TEST);
             gl.depth_func(Gl::LESS);
-            self.draw_meshes(size, -1.0);
+            // pieces stood up in profile have no reflection in the board
+            if !self.view.stands_pieces() {
+                self.draw_meshes(size, -1.0);
+            }
             gl.disable(Gl::DEPTH_TEST);
             // 2. board reflection term: refl * (mirrored mesh where one was drawn,
             //    else the traced reflection); everything that is not the board's

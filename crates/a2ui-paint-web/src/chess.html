@@ -24,11 +24,12 @@ body{background:#1b1c1f;color:#e8e6e1;overflow:hidden;font:13px/1.4 ui-sans-seri
 <canvas id="scene" aria-label="chess board"></canvas>
 <div id="panel">
   <h1>Chess · reflective board</h1>
-  <p>Two fixed views. A click names a square by its ordinal (a1 = 0 … h8 = 63); two clicks give the
+  <p>Three fixed views. A click names a square by its ordinal (a1 = 0 … h8 = 63); two clicks give the
   <code>move</code> action's argument bytes. No game logic here.</p>
   <h2>View</h2>
   <div class="row">
-    <button id="v-top" data-view="top" aria-pressed="true">Draufsicht</button>
+    <button id="v-side" data-view="side" aria-pressed="true">Seitenansicht</button>
+    <button id="v-top" data-view="top" aria-pressed="false">Draufsicht</button>
     <button id="v-iso" data-view="iso" aria-pressed="false">Isometrisch</button>
   </div>
   <h2>Material</h2>
@@ -84,7 +85,7 @@ async function start() {
   scene = await mountChessScene(canvas, {
     models: query.get('models') || '/models/',
     set,
-    view: query.get('view') || 'top',
+    view: query.get('view') || 'side',
     material: query.get('material') || undefined,
     onPieces: (t) => { $('#meshes').textContent = t; },
     onFrame: report,

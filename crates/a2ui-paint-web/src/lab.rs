@@ -390,6 +390,7 @@ mod tests {
         assert!(CHESS_PAGE.contains("onPick:"));
         assert!(CHESS_PAGE.contains("data-view=\"top\""));
         assert!(CHESS_PAGE.contains("data-view=\"iso\""));
+        assert!(CHESS_PAGE.contains("data-view=\"side\""));
         for m in ["metal", "glass", "stone", "model"] {
             assert!(
                 CHESS_PAGE.contains(&format!("<option value=\"{m}\">")),
