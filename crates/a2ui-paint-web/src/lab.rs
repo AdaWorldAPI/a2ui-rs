@@ -426,6 +426,8 @@ mod tests {
             "r.set_piece_map(",
             "doc.map_uri(",
             "export async function mountChessScene",
+            // the traced backing store is capped, not sized to any device
+            "MAX_DPR = 1.5, MAX_SIDE = 960",
         ] {
             assert!(CHESS_SCENE_JS.contains(f), "{f}");
         }
