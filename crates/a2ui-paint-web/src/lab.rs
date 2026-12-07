@@ -431,6 +431,9 @@ mod tests {
             // the page's switches for slow GPUs
             "r.set_reflections(",
             "setScale(v)",
+            // automatic level of detail, off once a scale is chosen by hand
+            "SLOW_MS = 50, MIN_SCALE = 0.25",
+            "setScale(v) { auto = false;",
         ] {
             assert!(CHESS_SCENE_JS.contains(f), "{f}");
         }

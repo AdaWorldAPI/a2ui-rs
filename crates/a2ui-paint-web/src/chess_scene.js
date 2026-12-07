@@ -11,6 +11,8 @@
 //     set: 'polyhaven', material: 'model', view: 'iso', fen: '<FEN>',
 //     reflections: false,               // matte board (default true)
 //     scale: 0.6,                       // render resolution 0.25 .. 1 (default 1)
+//     autoScale: true,                  // lower scale after slow frames (default true)
+//     onScale: (scale) => {},           // the automatic level of detail changed scale
 //     onPick: (square) => {},           // a1 = 0 ... h8 = 63; called per click
 //     onPieces: (text) => {},           // what the set loaded, what did not
 //     onFrame: () => {},                // after every rendered frame
@@ -65,7 +67,23 @@ export async function mountChessScene(canvas, opts = {}) {
   const onPick = opts.onPick || (() => {});
   const onPieces = opts.onPieces || (() => {});
   const onFrame = opts.onFrame || (() => {});
+  const onScale = opts.onScale || (() => {});
   let generation = 0, queued = false, last = -1;
+
+  // Automatic level of detail: a frame slower than SLOW_MS is drawn once more
+  // to confirm it (the first frame after a load also uploads meshes and
+  // textures), and two slow frames in a row lower `scale` by a quarter, down
+  // to MIN_SCALE. Choosing a scale by hand (`setScale`) turns this off.
+  const SLOW_MS = 50, MIN_SCALE = 0.25;
+  let auto = opts.autoScale !== false, slow = 0;
+  function adapt(ms) {
+    if (!auto || ms <= SLOW_MS || scale <= MIN_SCALE) { slow = 0; return; }
+    if (++slow < 2) { schedule(); return; }
+    slow = 0;
+    scale = Math.max(MIN_SCALE, Math.round(scale * 0.75 * 20) / 20);
+    onScale(scale);
+    resize();
+  }
 
   function schedule() {
     if (queued) return;
@@ -75,6 +93,7 @@ export async function mountChessScene(canvas, opts = {}) {
       const ms = r.render(true);
       if (ms >= 0) last = ms;
       onFrame();
+      if (ms >= 0) adapt(ms);
     });
   }
 
@@ -222,6 +241,7 @@ export async function mountChessScene(canvas, opts = {}) {
     setMaterial(m) { const ok = r.set_material(m); if (ok) schedule(); return ok; },
     setPosition(fen) { r.set_position(fen); schedule(); },
     setReflections(on) { r.set_reflections(!!on); schedule(); },
-    setScale(v) { scale = clampScale(v); resize(); schedule(); },
+    setScale(v) { auto = false; scale = clampScale(v); resize(); schedule(); },
+    scale: () => scale,
   };
 }
