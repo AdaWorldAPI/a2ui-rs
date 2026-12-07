@@ -125,10 +125,30 @@ pub use web::SurfaceRenderer;
 #[cfg(target_arch = "wasm32")]
 mod web_chess;
 #[cfg(target_arch = "wasm32")]
-pub use web_chess::ChessRenderer;
+pub use web_chess::{ChessRenderer, GltfDoc};
+
+/// Sampler name prefixes of [`CHESS_MESH_FRAGMENT`], one per glTF map in the
+/// order of `ChessRenderer::set_piece_map` (base, normal, metallic-roughness,
+/// occlusion); the colour index (0 white, 1 black) is appended.
+pub const PIECE_MAP_SAMPLERS: [&str; 4] = ["u_tex", "u_nor", "u_mr", "u_ao"];
 
 #[cfg(test)]
 mod tests {
+    /// The renderer binds one sampler per map and colour by these names; a name
+    /// the shader does not declare would leave that map silently unbound.
+    #[test]
+    fn the_mesh_shader_declares_every_map_sampler() {
+        for name in PIECE_MAP_SAMPLERS {
+            for c in 0..2 {
+                let decl = format!("uniform sampler2D {name}{c};");
+                assert!(CHESS_MESH_FRAGMENT.contains(&decl), "{decl}");
+            }
+        }
+        for decl in ["uniform ivec4 u_has[2];", "uniform vec4 u_pbr[2];"] {
+            assert!(CHESS_MESH_FRAGMENT.contains(decl), "{decl}");
+        }
+    }
+
     use super::*;
     use a2ui_paint::optics::Medium;
 
