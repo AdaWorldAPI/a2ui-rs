@@ -54,45 +54,17 @@ body{background:#1b1c1f;color:#e8e6e1;overflow:hidden;font:13px/1.4 ui-sans-seri
   <div id="readout">loading…</div>
 </div>
 <script type="module">
+import { mountChessScene, SETS } from '/lab/optics/gl/chess-scene.js';
 const $ = (s) => document.querySelector(s);
 const canvas = $('#scene');
 const out = $('#readout');
-// meshes: ?models=<base URL>, default /models/ (served by the host, not this crate);
-// ?set=jacob|crystal|polyhaven picks the files under it:
-//   jacob      <base>pawn.stl ...                       (binary STL, Z-up)
-//   crystal    <base>crystal/<role>.glb                 (glTF, Y-up, one piece per file)
-//   polyhaven  <base>polyhaven/chess_set_1k.gltf + chess_set.bin + textures/...
+// ?models=<base URL> (default /models/, served by the host, not this crate);
+// ?set=jacob|crystal|polyhaven, ?view=, ?material= open the page on a state
 const query = new URLSearchParams(location.search);
-const base = (query.get('models') || '/models/').replace(/\/?$/, '/');
-const PARTS = [
-  [1, 'pawn.stl'], [2, 'knight.stl'], [3, 'bishop.stl'], [4, 'rook.stl'], [5, 'queen.stl'],
-  [6, 'king-body.stl'], [6, 'king-cross.stl', true],
-];
-const ROLES = ['pawn', 'knight', 'bishop', 'rook', 'queen', 'king'];
-// one representative node per role and colour in the Poly Haven set
-const PH_NODES = {
-  pawn: ['piece_pawn_white_01', 'piece_pawn_black_01'],
-  knight: ['piece_knight_white_01', 'piece_knight_black_01'],
-  bishop: ['piece_bishop_white_01', 'piece_bishop_black_01'],
-  rook: ['piece_rook_white_01', 'piece_rook_black_01'],
-  queen: ['piece_queen_white', 'piece_queen_black'],
-  king: ['piece_king_white', 'piece_king_black'],
-};
-let generation = 0;
-let glue = null, r = null, queued = false, last = -1, picks = [];
-
-function schedule() {
-  if (queued || !r) return;
-  queued = true;
-  requestAnimationFrame(() => {
-    queued = false;
-    const ms = r.render(true);
-    if (ms >= 0) last = ms;
-    report();
-  });
-}
+let scene = null, picks = [];
 
 function report() {
+  const r = scene.renderer, last = scene.lastMs();
   out.textContent =
     'backend   ' + r.backend() + '\n' +
     'init_ms   ' + r.init_ms.toFixed(1) + '\n' +
@@ -102,177 +74,48 @@ function report() {
     'float     ' + r.float_target;
 }
 
-function size() {
-  const dpr = window.devicePixelRatio || 1;
-  const b = canvas.getBoundingClientRect();
-  const w = Math.max(1, Math.round(b.width * dpr)), h = Math.max(1, Math.round(b.height * dpr));
-  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; schedule(); }
-}
-
-// `failed` lists files that did not load: a missing mesh leaves that piece on
-// its SDF solid, a missing map leaves the mesh without that map.
-function report_pieces(label, done, failed) {
-  $('#meshes').textContent = (done.length ? label + ': ' + done.join(', ') : 'SDF pieces') +
-    (failed.length ? '\nnot loaded: ' + failed.join(', ') : '');
-  schedule();
-}
-
-async function fetchBytes(url) {
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(res.status);
-  return new Uint8Array(await res.arrayBuffer());
-}
-
-// encoded image -> top-row-first RGBA, the way the renderer takes it
-async function decodeRgba(bytes, mime) {
-  const bmp = await createImageBitmap(new Blob([bytes], { type: mime || '' }), {
-    premultiplyAlpha: 'none', colorSpaceConversion: 'none',
-  });
-  const c = document.createElement('canvas');
-  c.width = bmp.width; c.height = bmp.height;
-  const g = c.getContext('2d');
-  g.drawImage(bmp, 0, 0);
-  const d = g.getImageData(0, 0, c.width, c.height);
-  return [new Uint8Array(d.data.buffer), c.width, c.height];
-}
-
-async function loadStl(gen) {
-  const done = [], failed = [];
-  let kingBody = false;
-  for (const [role, file, part] of PARTS) {
-    if (part && !kingBody) { failed.push(file); continue; } // no body: the king stays SDF
-    try {
-      const bytes = await fetchBytes(base + file);
-      if (gen !== generation) return;
-      const n = part ? r.load_piece_mesh_part(role, bytes) : r.load_piece_mesh(role, bytes);
-      done.push(file + ' (' + n + ' triangles)');
-      if (role === 6) kingBody = true;
-    } catch (e) {
-      failed.push(file);
-    }
-  }
-  report_pieces('meshes from ' + base, done, failed);
-}
-
-async function loadCrystal(gen, mod) {
-  const done = [], failed = [];
-  for (let i = 0; i < 6; i++) {
-    const file = 'crystal/' + ROLES[i] + '.glb';
-    try {
-      const doc = mod.GltfDoc.from_glb(await fetchBytes(base + file));
-      if (gen !== generation) return;
-      const n = r.load_piece_gltf(i + 1, 2, doc, '');
-      doc.free();
-      done.push(ROLES[i] + ' (' + n + ' triangles)');
-    } catch (e) {
-      failed.push(file);
-    }
-  }
-  report_pieces('glTF from ' + base + 'crystal/', done, failed);
-}
-
-async function loadPolyhaven(gen, mod) {
-  const dir = base + 'polyhaven/';
-  const done = [], failed = [];
-  let doc;
-  try {
-    const [json, bin] = await Promise.all([
-      fetch(dir + 'chess_set_1k.gltf').then((x) => { if (!x.ok) throw new Error(x.status); return x.text(); }),
-      fetchBytes(dir + 'chess_set.bin'),
-    ]);
-    doc = mod.GltfDoc.from_gltf(json, bin);
-  } catch (e) {
-    report_pieces('', [], ['chess_set_1k.gltf']);
-    return;
-  }
-  if (gen !== generation) return;
-  for (const role of ROLES) {
-    for (let colour = 0; colour < 2; colour++) {
-      const node = PH_NODES[role][colour];
-      try {
-        const n = r.load_piece_gltf(ROLES.indexOf(role) + 1, colour, doc, node);
-        done.push(node + ' (' + n + ')');
-      } catch (e) {
-        failed.push(node);
-      }
-    }
-  }
-  // the material's maps per colour, named by the pawn's material:
-  // 0 base colour, 1 normal, 2 metallic-roughness (ARM), 3 occlusion
-  const MAPS = ['base', 'normal', 'metal-rough', 'occlusion'];
-  for (let colour = 0; colour < 2; colour++) {
-    const node = PH_NODES.pawn[colour];
-    for (let m = 0; m < MAPS.length; m++) {
-      const uri = doc.map_uri(node, m);
-      if (!uri) continue;
-      try {
-        const [rgba, w, h] = await decodeRgba(await fetchBytes(dir + uri), 'image/jpeg');
-        if (gen !== generation) return;
-        r.set_piece_map(colour, m, rgba, w, h);
-        done.push(uri.split('/').pop());
-      } catch (e) {
-        failed.push(MAPS[m] + ' map ' + (colour ? 'black' : 'white'));
-      }
-    }
-  }
-  doc.free();
-  report_pieces('glTF from ' + dir, done, failed);
-}
-
-async function loadSet(name, mod) {
-  const gen = ++generation;
-  r.clear_piece_meshes();
-  $('#meshes').textContent = 'loading ' + name + '…';
-  schedule();
-  if (name === 'crystal') await loadCrystal(gen, mod);
-  else if (name === 'polyhaven') await loadPolyhaven(gen, mod);
-  else await loadStl(gen);
+function pressView(v) {
+  for (const o of document.querySelectorAll('[data-view]')) o.setAttribute('aria-pressed', String(o.dataset.view === v));
 }
 
 async function start() {
-  const mod = await import('/lab/optics/gl/a2ui_optics_gl.js');
-  await mod.default({ module_or_path: '/lab/optics/gl/a2ui_optics_gl_bg.wasm' });
-  glue = mod;
-  r = new mod.ChessRenderer(canvas);
-  // ?view=, ?material= and ?set= open the page on a given state (links, screenshots)
-  const q = query;
-  if (q.get('view')) document.querySelector('[data-view="' + q.get('view') + '"]')?.click();
-  if (q.get('material') && r.set_material(q.get('material'))) $('#material').value = q.get('material');
-  size();
-  schedule();
-  const set = ['jacob', 'crystal', 'polyhaven'].includes(q.get('set')) ? q.get('set') : 'jacob';
+  const set = SETS.includes(query.get('set')) ? query.get('set') : 'jacob';
   $('#set').value = set;
-  loadSet(set, mod);
+  scene = await mountChessScene(canvas, {
+    models: query.get('models') || '/models/',
+    set,
+    view: query.get('view') || 'top',
+    material: query.get('material') || undefined,
+    onPieces: (t) => { $('#meshes').textContent = t; },
+    onFrame: report,
+    onPick: (sq) => {
+      if (sq < 0) { $('#pickout').textContent = 'off the board'; return; }
+      picks.push(sq);
+      if (picks.length === 1) {
+        $('#pickout').textContent = 'square ' + sq + '\n(pick the target)';
+      } else {
+        $('#pickout').textContent = 'square ' + sq + '\nmove args [' + picks[0] + ', ' + picks[1] + ', 0]';
+        picks = [];
+      }
+    },
+  });
+  if (query.get('view')) pressView(query.get('view'));
+  if (query.get('material')) $('#material').value = query.get('material');
 }
 
 for (const b of document.querySelectorAll('[data-view]')) {
   b.addEventListener('click', () => {
-    if (!r || !r.set_view(b.dataset.view)) return;
-    for (const o of document.querySelectorAll('[data-view]')) o.setAttribute('aria-pressed', String(o === b));
+    if (!scene || !scene.setView(b.dataset.view)) return;
+    pressView(b.dataset.view);
     picks = [];
     $('#pickout').textContent = 'click a square';
-    schedule();
   });
 }
-$('#set').addEventListener('change', (e) => { if (r) loadSet(e.target.value, glue); });
-$('#material').addEventListener('change', (e) => { if (r && r.set_material(e.target.value)) schedule(); });
+$('#set').addEventListener('change', (e) => { if (scene) scene.loadSet(e.target.value); });
+$('#material').addEventListener('change', (e) => { if (scene) scene.setMaterial(e.target.value); });
 $('#apply').addEventListener('click', () => {
-  if (!r) return;
-  try { r.set_position($('#fen').value); schedule(); } catch (e) { $('#pickout').textContent = 'FEN: ' + e; }
+  if (!scene) return;
+  try { scene.setPosition($('#fen').value); } catch (e) { $('#pickout').textContent = 'FEN: ' + e; }
 });
-canvas.addEventListener('click', (e) => {
-  if (!r) return;
-  const b = canvas.getBoundingClientRect();
-  const sq = r.pick((e.clientX - b.left) * canvas.width / b.width, (e.clientY - b.top) * canvas.height / b.height);
-  if (sq < 0) { $('#pickout').textContent = 'off the board'; return; }
-  picks.push(sq);
-  if (picks.length === 1) {
-    $('#pickout').textContent = 'square ' + sq + '\n(pick the target)';
-  } else {
-    $('#pickout').textContent = 'square ' + sq + '\nmove args [' + picks[0] + ', ' + picks[1] + ', 0]';
-    picks = [];
-  }
-});
-window.addEventListener('resize', size);
 start().catch((e) => { out.textContent = 'renderer failed: ' + e; });
 </script>

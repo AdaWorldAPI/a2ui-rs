@@ -36,6 +36,9 @@ const HUB_PAGE: &str = include_str!("hub.html");
 
 /// The chess scene: reflective board and pieces on the WebGL2 renderer, two fixed views.
 const CHESS_PAGE: &str = include_str!("chess.html");
+/// The chess scene module (`/lab/optics/gl/chess-scene.js`): renderer, piece-set
+/// loading and picking, shared by the lab page and the chess service's game page.
+const CHESS_SCENE_JS: &str = include_str!("chess_scene.js");
 
 /// Largest map edge the server renders, px.
 const MAX_EDGE: u32 = 1600;
@@ -219,13 +222,27 @@ fn gl_pkg_dir() -> std::path::PathBuf {
     )
 }
 
+/// The renderer's files may be imported by a page on another origin (the chess
+/// service mounts the board scene from here), so every one carries CORS.
+const ANY_ORIGIN: (header::HeaderName, &str) = (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*");
+
 async fn gl_file(axum::extract::Path(file): axum::extract::Path<String>) -> Response {
+    if file == "chess-scene.js" {
+        return (
+            [
+                (header::CONTENT_TYPE, "text/javascript; charset=utf-8"),
+                ANY_ORIGIN,
+            ],
+            CHESS_SCENE_JS,
+        )
+            .into_response();
+    }
     let Some(mime) = gl_file_name(&file) else {
         return (StatusCode::NOT_FOUND, "no such renderer file").into_response();
     };
     let path = gl_pkg_dir().join(&file);
     match tokio::task::spawn_blocking(move || std::fs::read(&path).map_err(|e| (path, e))).await {
-        Ok(Ok(bytes)) => ([(header::CONTENT_TYPE, mime)], bytes).into_response(),
+        Ok(Ok(bytes)) => ([(header::CONTENT_TYPE, mime), ANY_ORIGIN], bytes).into_response(),
         Ok(Err((path, e))) => (
             StatusCode::NOT_FOUND,
             format!(
@@ -364,13 +381,13 @@ mod tests {
         );
     }
 
-    /// The chess page drives the shared renderer and names squares by the ordinal
-    /// the renderer picks; it has no geometry, optics or game logic of its own.
+    /// The chess page mounts the shared scene module and names squares by the
+    /// ordinal the renderer picks; it has no geometry, optics or game logic.
     #[test]
     fn the_chess_page_drives_the_renderer_by_address() {
-        assert!(CHESS_PAGE.contains("/lab/optics/gl/a2ui_optics_gl.js"));
-        assert!(CHESS_PAGE.contains("new mod.ChessRenderer"));
-        assert!(CHESS_PAGE.contains("r.pick("));
+        assert!(CHESS_PAGE.contains("from '/lab/optics/gl/chess-scene.js'"));
+        assert!(CHESS_PAGE.contains("mountChessScene(canvas,"));
+        assert!(CHESS_PAGE.contains("onPick:"));
         assert!(CHESS_PAGE.contains("data-view=\"top\""));
         assert!(CHESS_PAGE.contains("data-view=\"iso\""));
         for m in ["metal", "glass", "stone", "model"] {
@@ -379,7 +396,19 @@ mod tests {
                 "{m}"
             );
         }
+        assert!(CHESS_PAGE.contains("<option value=\"polyhaven\">"));
+        assert!(CHESS_PAGE.contains("query.get('set')"));
+    }
+
+    /// The scene module finds the wasm glue next to itself (any importing
+    /// origin), loads all three piece sets and picks through the renderer.
+    #[test]
+    fn the_scene_module_loads_every_set_through_the_renderer() {
         for f in [
+            "new URL('a2ui_optics_gl.js', import.meta.url)",
+            "new URL('a2ui_optics_gl_bg.wasm', import.meta.url)",
+            "new glue.ChessRenderer(canvas)",
+            "r.pick(",
             "pawn.stl",
             "knight.stl",
             "bishop.stl",
@@ -387,11 +416,6 @@ mod tests {
             "queen.stl",
             "king-body.stl",
             "king-cross.stl",
-        ] {
-            assert!(CHESS_PAGE.contains(f), "{f}");
-        }
-        // the glTF sets and their loading calls
-        for f in [
             "crystal/",
             "chess_set_1k.gltf",
             "chess_set.bin",
@@ -400,22 +424,43 @@ mod tests {
             "r.load_piece_gltf(",
             "r.set_piece_map(",
             "doc.map_uri(",
-            "<option value=\"polyhaven\">",
-            "q.get('set')",
+            "export async function mountChessScene",
         ] {
-            assert!(CHESS_PAGE.contains(f), "{f}");
+            assert!(CHESS_SCENE_JS.contains(f), "{f}");
         }
-        for forbidden in [
-            "Math.sqrt",
-            "Math.hypot",
-            "Math.sin",
-            "Math.cos",
-            "getContext('webgl",
-            "createImageData",
-            "onclick=",
+        for (name, src) in [
+            ("chess.html", CHESS_PAGE),
+            ("chess_scene.js", CHESS_SCENE_JS),
         ] {
-            assert!(!CHESS_PAGE.contains(forbidden), "chess.html: {forbidden}");
+            for forbidden in [
+                "Math.sqrt",
+                "Math.hypot",
+                "Math.sin",
+                "Math.cos",
+                "getContext('webgl",
+                "createImageData",
+                "onclick=",
+            ] {
+                assert!(!src.contains(forbidden), "{name}: {forbidden}");
+            }
         }
+    }
+
+    /// Every renderer file, the scene module included, may be imported from
+    /// another origin.
+    #[tokio::test]
+    async fn renderer_files_carry_cors() {
+        let res = gl_file(axum::extract::Path("chess-scene.js".to_string())).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(res.headers()[header::ACCESS_CONTROL_ALLOW_ORIGIN], "*");
+        assert!(
+            res.headers()[header::CONTENT_TYPE]
+                .to_str()
+                .unwrap()
+                .starts_with("text/javascript")
+        );
+        let res = gl_file(axum::extract::Path("nope.js".to_string())).await;
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
     }
 
     /// The GPU page drives the shared renderer; it computes no optics in JavaScript.
