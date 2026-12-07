@@ -1,4 +1,4 @@
-//! The chess scene shared by the WebGL2 renderer and the page: two fixed
+//! The chess scene shared by the WebGL2 renderer and the page: three fixed
 //! orthographic views, the 3-D square centres, their screen positions, picking
 //! by lookup, the position bytes, and the piece materials.
 //!
@@ -15,22 +15,27 @@ use a2ui_solid::chess::{
     Blob, KNIGHT_BLEND, KNIGHT_HEAD, Kind, MAX_FOOTPRINT, MAX_PROFILE, profile,
 };
 
-/// The two views.
+/// The three views.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum View {
     /// Straight down (Draufsicht), a1 bottom-left as White sees it.
     Top,
     /// A fixed isometric view from White's a1 corner.
     Iso,
+    /// Seitenansicht: from behind White, tilted down by [`SIDE_ELEVATION`]
+    /// degrees. Files run left to right, rank 8 recedes to the top, the way
+    /// most chess programs show the board.
+    Side,
 }
 
 impl View {
-    /// `"top"` or `"iso"`.
+    /// `"top"`, `"iso"` or `"side"`.
     #[must_use]
     pub fn parse(s: &str) -> Option<Self> {
         match s {
             "top" => Some(Self::Top),
             "iso" => Some(Self::Iso),
+            "side" => Some(Self::Side),
             _ => None,
         }
     }
@@ -56,6 +61,38 @@ const S2: f32 = std::f32::consts::FRAC_1_SQRT_2;
 const I3: f32 = 0.577_350_26;
 const I6: f32 = 0.408_248_3;
 
+/// How much of a square a stood-up piece's height takes in [`View::Top`]
+/// (the tallest piece, the king, fills this; the others keep their proportion).
+pub const STAND_HEIGHT: f32 = 0.86;
+
+impl View {
+    /// Whether this view shows the pieces in profile. Seen straight down a
+    /// lathed piece is a set of circles and the knight is hard to tell apart,
+    /// so [`View::Top`] stands each piece up toward the camera, the way 2-D
+    /// chess diagrams draw them.
+    #[must_use]
+    pub fn stands_pieces(self) -> bool {
+        self == View::Top
+    }
+}
+
+/// `(fit, base)` for a stood-up piece: the extra scale applied to a placed
+/// mesh and how far below the square's centre its base sits, so the king
+/// spans [`STAND_HEIGHT`] centred on the square.
+#[must_use]
+pub fn stand_fit() -> (f32, f32) {
+    (
+        STAND_HEIGHT / nominal_height(Kind::King),
+        STAND_HEIGHT * 0.5,
+    )
+}
+
+/// How far [`View::Side`] looks down, in degrees from the horizontal.
+pub const SIDE_ELEVATION: f32 = 55.0;
+/// `sin` and `cos` of [`SIDE_ELEVATION`].
+const SIDE_SIN: f32 = 0.819_152_04;
+const SIDE_COS: f32 = 0.573_576_4;
+
 /// The fixed camera of `view`.
 #[must_use]
 pub fn camera(view: View) -> Camera {
@@ -72,6 +109,13 @@ pub fn camera(view: View) -> Camera {
             up: [I6, I6, 2.0 * I6],
             fwd: [I3, I3, -I3],
             window: [-6.0, 6.0, -3.6, 4.8],
+        },
+        // from behind White (−y), looking toward +y and down
+        View::Side => Camera {
+            right: [1.0, 0.0, 0.0],
+            up: [0.0, SIDE_SIN, SIDE_COS],
+            fwd: [0.0, SIDE_COS, -SIDE_SIN],
+            window: [-4.6, 4.6, -3.9, 4.6],
         },
     }
 }
@@ -448,8 +492,8 @@ mod tests {
     };
 
     #[test]
-    fn all_64_positions_are_distinct_in_both_views() {
-        for view in [View::Top, View::Iso] {
+    fn all_64_positions_are_distinct_in_every_view() {
+        for view in [View::Top, View::Iso, View::Side] {
             let pts: Vec<_> = (0..64).map(|s| square_screen_pos(view, s, VP)).collect();
             for i in 0..64 {
                 for j in 0..i {
@@ -491,8 +535,57 @@ mod tests {
     }
 
     #[test]
+    fn the_side_view_keeps_files_level_and_puts_rank_8_at_the_top() {
+        let deg = SIDE_ELEVATION.to_radians();
+        assert!((SIDE_SIN - deg.sin()).abs() < 1e-6 && (SIDE_COS - deg.cos()).abs() < 1e-6);
+        let cam = camera(View::Side);
+        assert!(dot(cam.up, cam.fwd).abs() < 1e-6 && dot(cam.right, cam.fwd).abs() < 1e-6);
+        for r in 0..8u8 {
+            let row: Vec<_> = (0..8)
+                .map(|f| square_screen_pos(View::Side, r * 8 + f, VP))
+                .collect();
+            // a rank is one horizontal line, a-file on the left
+            assert!(
+                row.iter().all(|p| (p.1 - row[0].1).abs() < 1e-3),
+                "rank {r}"
+            );
+            assert!(row.windows(2).all(|w| w[0].0 < w[1].0), "rank {r}");
+        }
+        // ranks climb the screen and get closer together than files are wide
+        let y = |r: u8| square_screen_pos(View::Side, r * 8, VP).1;
+        let dx = square_screen_pos(View::Side, 1, VP).0 - square_screen_pos(View::Side, 0, VP).0;
+        for r in 0..7 {
+            let dy = y(r) - y(r + 1);
+            assert!(dy > 0.0 && dy < dx, "rank {r}: {dy} vs {dx}");
+        }
+        // a king-high point on h8 stays inside the window
+        let top = cam.project([3.5, 3.5, 1.4], VP);
+        assert!(top.1 > 0.0, "{top:?}");
+    }
+
+    #[test]
+    fn only_the_top_view_stands_the_pieces_and_the_king_fits_its_square() {
+        assert!(View::Top.stands_pieces());
+        assert!(!View::Iso.stands_pieces() && !View::Side.stands_pieces());
+        let (fit, base) = stand_fit();
+        let king = nominal_height(Kind::King) * fit;
+        assert!((king - STAND_HEIGHT).abs() < 1e-5 && king < 1.0, "{king}");
+        assert!((base - king * 0.5).abs() < 1e-5);
+        // every other piece is no taller than the king, so all stay in the square
+        for k in [
+            Kind::Pawn,
+            Kind::Knight,
+            Kind::Bishop,
+            Kind::Rook,
+            Kind::Queen,
+        ] {
+            assert!(nominal_height(k) * fit <= king + 1e-5, "{k:?}");
+        }
+    }
+
+    #[test]
     fn positions_are_deterministic() {
-        for view in [View::Top, View::Iso] {
+        for view in [View::Top, View::Iso, View::Side] {
             for s in 0..64 {
                 let a = square_screen_pos(view, s, VP);
                 let b = square_screen_pos(view, s, VP);
@@ -504,7 +597,7 @@ mod tests {
 
     #[test]
     fn every_centre_picks_its_square_and_off_board_picks_nothing() {
-        for view in [View::Top, View::Iso] {
+        for view in [View::Top, View::Iso, View::Side] {
             for s in 0..64u8 {
                 let (x, y) = square_screen_pos(view, s, VP);
                 assert_eq!(pick(view, x, y, VP), Some(s), "{view:?}");
