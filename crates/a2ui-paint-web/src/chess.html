@@ -109,9 +109,11 @@ function size() {
   if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; schedule(); }
 }
 
+// `failed` lists files that did not load: a missing mesh leaves that piece on
+// its SDF solid, a missing map leaves the mesh without that map.
 function report_pieces(label, done, failed) {
   $('#meshes').textContent = (done.length ? label + ': ' + done.join(', ') : 'SDF pieces') +
-    (failed.length ? '\nSDF fallback for: ' + failed.join(', ') : '');
+    (failed.length ? '\nnot loaded: ' + failed.join(', ') : '');
   schedule();
 }
 
