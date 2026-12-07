@@ -75,9 +75,14 @@ export async function mountChessScene(canvas, opts = {}) {
     });
   }
 
+  // The scene is traced per pixel, so its cost grows with the backing store.
+  // More than 1.5 device pixels per CSS pixel, or a side longer than MAX_SIDE,
+  // buys little sharpness and stalls weaker GPUs; the canvas is scaled up instead.
+  const MAX_DPR = 1.5, MAX_SIDE = 960;
   function resize() {
-    const dpr = window.devicePixelRatio || 1;
     const b = canvas.getBoundingClientRect();
+    const dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR,
+      MAX_SIDE / Math.max(1, b.width, b.height));
     const w = Math.max(1, Math.round(b.width * dpr)), h = Math.max(1, Math.round(b.height * dpr));
     if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; schedule(); }
   }

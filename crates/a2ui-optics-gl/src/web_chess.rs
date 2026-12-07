@@ -20,7 +20,7 @@ use web_sys::{
 use crate::chess::{
     Board, Material, START_FEN, View, Viewport, board_from_bytes, camera, mesh_placement,
     packed_knight, packed_profiles, parse_fen, pick, piece_materials, square_center, stand_fit,
-    yup_bounds_to_zup,
+    traced_pieces, yup_bounds_to_zup,
 };
 use crate::{CHESS_BLIT, CHESS_FRAGMENT, CHESS_MESH_FRAGMENT, CHESS_MESH_VERTEX, VERTEX_SHADER};
 
@@ -723,6 +723,10 @@ impl ChessRenderer {
             .map(|m| i32::from(!m.is_empty()))
             .collect();
         gl.uniform1iv_with_i32_array(l("u_meshed").as_ref(), &meshed);
+        gl.uniform1i(
+            l("u_traced").as_ref(),
+            i32::from(traced_pieces(&self.board, &meshed)),
+        );
         gl.uniform1i(l("u_pass").as_ref(), pass);
         gl.draw_arrays(Gl::TRIANGLES, 0, 3);
     }
