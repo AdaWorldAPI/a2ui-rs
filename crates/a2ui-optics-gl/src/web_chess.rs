@@ -145,6 +145,7 @@ pub struct ChessRenderer {
     view: View,
     material: Material,
     steps: i32,
+    reflections: bool,
     dirty: bool,
     frames: u32,
     init_ms: f64,
@@ -214,6 +215,7 @@ impl ChessRenderer {
             view: View::Top,
             material: Material::Metal,
             steps: FULL_STEPS,
+            reflections: true,
             dirty: true,
             frames: 0,
             init_ms: now() - t0,
@@ -291,6 +293,13 @@ impl ChessRenderer {
             self.set(|s| s.material = m);
             true
         })
+    }
+
+    /// Whether the board mirrors the pieces (on by default). Off, the board is
+    /// lit but traces no reflection and the mirrored pass is skipped: the
+    /// cheapest frame, for slow GPUs.
+    pub fn set_reflections(&mut self, on: bool) {
+        self.set(|s| s.reflections = on);
     }
 
     /// Mark the scene changed (e.g. after the caller resized the canvas).
@@ -728,6 +737,7 @@ impl ChessRenderer {
             i32::from(traced_pieces(&self.board, &meshed)),
         );
         gl.uniform1i(l("u_pass").as_ref(), pass);
+        gl.uniform1i(l("u_reflect").as_ref(), i32::from(self.reflections));
         gl.draw_arrays(Gl::TRIANGLES, 0, 3);
     }
 
@@ -839,7 +849,7 @@ impl ChessRenderer {
             gl.enable(Gl::DEPTH_TEST);
             gl.depth_func(Gl::LESS);
             // pieces stood up in profile have no reflection in the board
-            if !self.view.stands_pieces() {
+            if self.reflections && !self.view.stands_pieces() {
                 self.draw_meshes(size, -1.0);
             }
             gl.disable(Gl::DEPTH_TEST);

@@ -16,6 +16,7 @@ uniform float u_blend;
 uniform int u_steps;
 uniform int u_meshed[12]; // 1 = this kind and colour is drawn from its supplied mesh, not here: [colour * 6 + kind - 1]
 uniform int u_pass;       // 0 everything; 1 the board's reflection term only; 2 all but it
+uniform int u_reflect;    // 0: the board mirrors nothing (cheapest)
 uniform int u_traced;     // 1 if any piece on the board is drawn here (no supplied mesh)
 
 out vec4 outColor;
@@ -217,6 +218,11 @@ vec4 shadeBoard(vec3 p, vec3 rd, float eps) {
     bool top = p.z >= -1e-3 && max(abs(p.x), abs(p.y)) <= 4.0;
     if (!top) return u_pass == 1 ? vec4(0.0) : vec4(base * diffuse(normalAt(p)), 1.0);
     float c = clamp(dot(-rd, n), 0.0, 1.0);
+    if (u_reflect == 0) {
+        // matte: no reflection term, so pass 1 adds nothing
+        if (u_pass == 1) return vec4(0.0);
+        return vec4(base * diffuse(n), 1.0);
+    }
     // polished: a mirror-like floor of reflectance plus Fresnel
     float refl = 0.22 + 0.78 * schlick(0.04, c);
     vec3 lit = base * diffuse(n) * (1.0 - refl);

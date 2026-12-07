@@ -9,12 +9,15 @@
 //   const scene = await mountChessScene(canvas, {
 //     models: 'https://host/models/',  // piece sets: <models>pawn.stl, crystal/, polyhaven/
 //     set: 'polyhaven', material: 'model', view: 'iso', fen: '<FEN>',
+//     reflections: false,               // matte board (default true)
+//     scale: 0.6,                       // render resolution 0.25 .. 1 (default 1)
 //     onPick: (square) => {},           // a1 = 0 ... h8 = 63; called per click
 //     onPieces: (text) => {},           // what the set loaded, what did not
 //     onFrame: () => {},                // after every rendered frame
 //   });
 //   scene.setView('top'); scene.setMaterial('glass'); scene.setPosition(fen);
 //   scene.loadSet('crystal');
+//   scene.setReflections(true); scene.setScale(0.5);
 
 const ROLES = ['pawn', 'knight', 'bishop', 'rook', 'queen', 'king'];
 const STL_PARTS = [
@@ -78,10 +81,13 @@ export async function mountChessScene(canvas, opts = {}) {
   // The scene is traced per pixel, so its cost grows with the backing store.
   // More than 1.5 device pixels per CSS pixel, or a side longer than MAX_SIDE,
   // buys little sharpness and stalls weaker GPUs; the canvas is scaled up instead.
+  // `scale` (0.25 .. 1, the quality slider) lowers that further for slow GPUs.
   const MAX_DPR = 1.5, MAX_SIDE = 960;
+  let scale = clampScale(opts.scale);
+  function clampScale(v) { const x = Number(v); return x >= 0.25 && x <= 1 ? x : 1; }
   function resize() {
     const b = canvas.getBoundingClientRect();
-    const dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR,
+    const dpr = scale * Math.min(window.devicePixelRatio || 1, MAX_DPR,
       MAX_SIDE / Math.max(1, b.width, b.height));
     const w = Math.max(1, Math.round(b.width * dpr)), h = Math.max(1, Math.round(b.height * dpr));
     if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; schedule(); }
@@ -199,6 +205,7 @@ export async function mountChessScene(canvas, opts = {}) {
 
   if (opts.view) r.set_view(opts.view);
   if (opts.material) r.set_material(opts.material);
+  if (opts.reflections === false) r.set_reflections(false);
   if (opts.fen) r.set_position(opts.fen);
   resize();
   schedule();
@@ -214,5 +221,7 @@ export async function mountChessScene(canvas, opts = {}) {
     setView(v) { const ok = r.set_view(v); if (ok) schedule(); return ok; },
     setMaterial(m) { const ok = r.set_material(m); if (ok) schedule(); return ok; },
     setPosition(fen) { r.set_position(fen); schedule(); },
+    setReflections(on) { r.set_reflections(!!on); schedule(); },
+    setScale(v) { scale = clampScale(v); resize(); schedule(); },
   };
 }
