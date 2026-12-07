@@ -16,6 +16,7 @@ uniform float u_blend;
 uniform int u_steps;
 uniform int u_meshed[12]; // 1 = this kind and colour is drawn from its supplied mesh, not here: [colour * 6 + kind - 1]
 uniform int u_pass;       // 0 everything; 1 the board's reflection term only; 2 all but it
+uniform int u_traced;     // 1 if any piece on the board is drawn here (no supplied mesh)
 
 out vec4 outColor;
 
@@ -85,6 +86,9 @@ float map(vec3 p, out int id) {
     vec3 bq = abs(p - vec3(0.0, 0.0, -0.15)) - vec3(BOARD, BOARD, 0.15);
     float d = length(max(bq, 0.0)) + min(max(bq.x, max(bq.y, bq.z)), 0.0);
     id = 0;
+    // with every piece drawn from its mesh only the board is traced here; the
+    // per-square step bound below would only slow every oblique ray down
+    if (u_traced == 0) return d;
     // pieces live strictly inside their own square: evaluate the one under p and
     // bound the step by the distance to its edge (or to the grid, or to the top)
     float bound = max(p.z - TOP, max(abs(p.x), abs(p.y)) - 4.0);

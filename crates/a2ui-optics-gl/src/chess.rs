@@ -202,6 +202,18 @@ fn inside(q: &[(f32, f32); 4], p: (f32, f32)) -> bool {
 /// (`1..=6`, P N B R Q K) plus `8` for black.
 pub type Board = [u8; 64];
 
+/// Whether any piece on `board` is drawn by the ray-marched scene rather than
+/// from a supplied mesh. `meshed` is indexed `[colour * 6 + kind - 1]`, non-zero
+/// where that kind and colour has a mesh. With no such piece the scene shader
+/// traces the board alone.
+#[must_use]
+pub fn traced_pieces(board: &Board, meshed: &[i32]) -> bool {
+    board.iter().any(|&code| {
+        let kind = usize::from(code & 7);
+        kind != 0 && meshed.get(usize::from(code >= 8) * 6 + kind - 1) == Some(&0)
+    })
+}
+
 /// The start position.
 pub const START_FEN: &str = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
 
@@ -581,6 +593,24 @@ mod tests {
         ] {
             assert!(nominal_height(k) * fit <= king + 1e-5, "{k:?}");
         }
+    }
+
+    #[test]
+    fn the_scene_traces_pieces_only_when_one_has_no_mesh() {
+        let b = parse_fen(START_FEN).unwrap();
+        assert!(
+            traced_pieces(&b, &[0; 12]),
+            "no meshes: every piece is traced"
+        );
+        assert!(!traced_pieces(&b, &[1; 12]), "all meshed: the board alone");
+        // only the black king lacks a mesh
+        let mut m = [1; 12];
+        m[6 + Kind::King as usize - 1] = 0;
+        assert!(traced_pieces(&b, &m));
+        // ...and with no black king on the board nothing is traced
+        let bare = parse_fen("8/8/8/8/8/8/8/K7 w - - 0 1").unwrap();
+        assert!(!traced_pieces(&bare, &m));
+        assert!(!traced_pieces(&[0; 64], &[0; 12]), "empty board");
     }
 
     #[test]
