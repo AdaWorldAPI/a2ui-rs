@@ -373,7 +373,7 @@ mod tests {
         assert!(CHESS_PAGE.contains("r.pick("));
         assert!(CHESS_PAGE.contains("data-view=\"top\""));
         assert!(CHESS_PAGE.contains("data-view=\"iso\""));
-        for m in ["metal", "glass", "stone"] {
+        for m in ["metal", "glass", "stone", "model"] {
             assert!(
                 CHESS_PAGE.contains(&format!("<option value=\"{m}\">")),
                 "{m}"
@@ -387,6 +387,20 @@ mod tests {
             "queen.stl",
             "king-body.stl",
             "king-cross.stl",
+        ] {
+            assert!(CHESS_PAGE.contains(f), "{f}");
+        }
+        // the glTF sets and their loading calls
+        for f in [
+            "crystal/",
+            "chess_set_1k.gltf",
+            "chess_set.bin",
+            "GltfDoc.from_glb",
+            "GltfDoc.from_gltf",
+            "r.load_piece_gltf(",
+            "r.set_piece_texture(",
+            "<option value=\"polyhaven\">",
+            "q.get('set')",
         ] {
             assert!(CHESS_PAGE.contains(f), "{f}");
         }
