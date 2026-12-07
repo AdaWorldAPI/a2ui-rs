@@ -419,6 +419,26 @@ impl Json {
         self.opt_index(key)?.ok_or(GltfError::Field(key))
     }
 
+    /// A finite number under `key`, if present.
+    fn number(&self, key: &'static str) -> Res<Option<f32>> {
+        match self.get(key) {
+            None => Ok(None),
+            Some(v) => v
+                .as_f64()
+                .filter(|n| n.is_finite())
+                .map(|n| Some(n as f32))
+                .ok_or(GltfError::Field(key)),
+        }
+    }
+
+    /// A number in `[0, 1]` under `key`, if present (glTF's factor range).
+    fn unit(&self, key: &'static str) -> Res<Option<f32>> {
+        match self.number(key)? {
+            Some(n) if !(0.0..=1.0).contains(&n) => Err(GltfError::Field(key)),
+            n => Ok(n),
+        }
+    }
+
     fn floats<const N: usize>(&self, key: &'static str) -> Res<Option<[f64; N]>> {
         let Some(v) = self.get(key) else {
             return Ok(None);
@@ -466,13 +486,28 @@ pub enum GltfImage {
     },
 }
 
-/// The base-colour part of a material, which is all this reader keeps.
+/// The metallic-roughness material: factors and the four texture slots a
+/// renderer needs. Every texture is read from `TEXCOORD_0`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GltfMaterial {
     /// `baseColorFactor` (linear RGBA), `[1; 4]` when absent.
     pub base_color: [f32; 4],
-    /// The `baseColorTexture` image, if any (sRGB-encoded, `TEXCOORD_0`).
+    /// The `baseColorTexture` image, if any (sRGB-encoded).
     pub texture: Option<GltfImage>,
+    /// `metallicFactor`, `1` when absent (multiplies the texture's blue).
+    pub metallic: f32,
+    /// `roughnessFactor`, `1` when absent (multiplies the texture's green).
+    pub roughness: f32,
+    /// `metallicRoughnessTexture` (linear: green = roughness, blue = metal).
+    pub metal_rough: Option<GltfImage>,
+    /// `normalTexture` (linear, tangent space, +Y up as glTF defines it).
+    pub normal: Option<GltfImage>,
+    /// `normalTexture.scale`, `1` when absent.
+    pub normal_scale: f32,
+    /// `occlusionTexture` (linear: red = ambient occlusion).
+    pub occlusion: Option<GltfImage>,
+    /// `occlusionTexture.strength`, `1` when absent.
+    pub occlusion_strength: f32,
 }
 
 impl Default for GltfMaterial {
@@ -480,6 +515,13 @@ impl Default for GltfMaterial {
         Self {
             base_color: [1.0; 4],
             texture: None,
+            metallic: 1.0,
+            roughness: 1.0,
+            metal_rough: None,
+            normal: None,
+            normal_scale: 1.0,
+            occlusion: None,
+            occlusion_strength: 1.0,
         }
     }
 }
@@ -1061,36 +1103,47 @@ impl Gltf {
             .list("materials")?
             .get(idx)
             .ok_or(GltfError::Reference("material"))?;
-        let Some(pbr) = mat.get("pbrMetallicRoughness") else {
-            return Ok(GltfMaterial::default());
+        let mut out = GltfMaterial::default();
+        if let Some(pbr) = mat.get("pbrMetallicRoughness") {
+            out.base_color = pbr
+                .floats::<4>("baseColorFactor")?
+                .map_or([1.0; 4], |c| c.map(|v| v as f32));
+            out.metallic = pbr.unit("metallicFactor")?.unwrap_or(1.0);
+            out.roughness = pbr.unit("roughnessFactor")?.unwrap_or(1.0);
+            out.texture = self.texture_slot(pbr.get("baseColorTexture"))?;
+            out.metal_rough = self.texture_slot(pbr.get("metallicRoughnessTexture"))?;
+        }
+        if let Some(t) = mat.get("normalTexture") {
+            out.normal = self.texture_slot(Some(t))?;
+            out.normal_scale = t.number("scale")?.unwrap_or(1.0);
+        }
+        if let Some(t) = mat.get("occlusionTexture") {
+            out.occlusion = self.texture_slot(Some(t))?;
+            out.occlusion_strength = t.unit("strength")?.unwrap_or(1.0);
+        }
+        Ok(out)
+    }
+
+    /// One `textureInfo` (`{"index", "texCoord"}`) resolved to its image.
+    fn texture_slot(&self, info: Option<&Json>) -> Res<Option<GltfImage>> {
+        let Some(t) = info else {
+            return Ok(None);
         };
-        let base_color = pbr
-            .floats::<4>("baseColorFactor")?
-            .map_or([1.0; 4], |c| c.map(|v| v as f32));
-        let texture = match pbr.get("baseColorTexture") {
-            None => None,
-            Some(t) => {
-                if t.opt_index("texCoord")?.unwrap_or(0) != 0 {
-                    return Err(GltfError::Texture("only TEXCOORD_0 is read"));
-                }
-                let tex = self
-                    .list("textures")?
-                    .get(t.req_index("index")?)
-                    .ok_or(GltfError::Reference("texture"))?;
-                let src = tex
-                    .opt_index("source")?
-                    .ok_or(GltfError::Texture("no plain image source"))?;
-                let img = self
-                    .list("images")?
-                    .get(src)
-                    .ok_or(GltfError::Reference("image"))?;
-                Some(self.image(img)?)
-            }
-        };
-        Ok(GltfMaterial {
-            base_color,
-            texture,
-        })
+        if t.opt_index("texCoord")?.unwrap_or(0) != 0 {
+            return Err(GltfError::Texture("only TEXCOORD_0 is read"));
+        }
+        let tex = self
+            .list("textures")?
+            .get(t.req_index("index")?)
+            .ok_or(GltfError::Reference("texture"))?;
+        let src = tex
+            .opt_index("source")?
+            .ok_or(GltfError::Texture("no plain image source"))?;
+        let img = self
+            .list("images")?
+            .get(src)
+            .ok_or(GltfError::Reference("image"))?;
+        Ok(Some(self.image(img)?))
     }
 
     fn image(&self, img: &Json) -> Res<GltfImage> {
@@ -1520,6 +1573,63 @@ mod tests {
     /// Real files, when a copy is at hand (never committed): set
     /// `A2UI_GLTF_CRYSTAL_DIR` (six `.glb` + `manifest.json`) and/or
     /// `A2UI_GLTF_POLYHAVEN_DIR` (`chess_set_1k.gltf` + `chess_set.bin`).
+    /// Every material slot is read from its own place: the normal and occlusion
+    /// maps sit on the material, the others under `pbrMetallicRoughness`.
+    #[test]
+    fn the_material_reads_normal_metal_rough_and_occlusion_maps() {
+        let with = |mat: &str| {
+            let base = doc(r#"[{"name":"tri","mesh":0}]"#, "");
+            let old_mat = r#"[{"pbrMetallicRoughness":{"baseColorFactor":[0.5,0.25,1,1],"baseColorTexture":{"index":0}}}]"#;
+            let old_tex = r#""textures":[{"source":0}],"images":[{"uri":"tex/a.png"}]"#;
+            assert!(
+                base.contains(old_mat) && base.contains(old_tex),
+                "fixture moved"
+            );
+            let json = base.replace(old_mat, mat).replace(
+                old_tex,
+                r#""textures":[{"source":0},{"source":1},{"source":2}],
+                "images":[{"uri":"diff.jpg"},{"uri":"arm.jpg"},{"uri":"nor.jpg"}]"#,
+            );
+            parse_glb(&glb(&json, &tri_bin())).unwrap().node("tri")
+        };
+        let mat = r#"[{"pbrMetallicRoughness":{"baseColorTexture":{"index":0},
+            "metallicFactor":0.25,"roughnessFactor":0.5,"metallicRoughnessTexture":{"index":1}},
+            "normalTexture":{"index":2,"scale":0.75},"occlusionTexture":{"index":1,"strength":0.5}}]"#;
+        let m = with(mat).unwrap().material;
+        let uri = |u: &str| Some(GltfImage::Uri(u.into()));
+        assert_eq!(m.texture, uri("diff.jpg"));
+        assert_eq!(m.metal_rough, uri("arm.jpg"));
+        assert_eq!(m.normal, uri("nor.jpg"));
+        assert_eq!(m.occlusion, uri("arm.jpg"));
+        assert_eq!(m.base_color, [1.0; 4]);
+        assert_eq!(
+            (
+                m.metallic,
+                m.roughness,
+                m.normal_scale,
+                m.occlusion_strength
+            ),
+            (0.25, 0.5, 0.75, 0.5)
+        );
+        // absent slots keep glTF's defaults
+        let plain = with(r#"[{"pbrMetallicRoughness":{"baseColorTexture":{"index":0}}}]"#)
+            .unwrap()
+            .material;
+        assert_eq!((plain.metallic, plain.roughness), (1.0, 1.0));
+        assert_eq!(
+            (plain.normal, plain.metal_rough, plain.occlusion),
+            (None, None, None)
+        );
+        // a factor outside [0, 1] and a map on TEXCOORD_1 are refused
+        for bad in [
+            mat.replace("0.25", "1.5"),
+            mat.replace(r#""index":2,"scale""#, r#""index":2,"texCoord":1,"scale""#),
+        ] {
+            assert_ne!(bad, mat);
+            assert!(with(&bad).is_err(), "{bad}");
+        }
+    }
+
     #[test]
     fn real_sets_load_when_present() {
         if let Ok(dir) = std::env::var("A2UI_GLTF_CRYSTAL_DIR") {
@@ -1558,6 +1668,22 @@ mod tests {
             let black = g.node("piece_king_black").unwrap();
             assert!(matches!(&black.material.texture,
                 Some(GltfImage::Uri(u)) if u == "textures/chess_set_pieces_black_diff_1k.jpg"));
+            // normal and metallic-roughness (ARM) maps; the file declares no occlusion
+            let m = &rook.material;
+            assert_eq!(
+                m.normal,
+                Some(GltfImage::Uri(
+                    "textures/chess_set_pieces_white_nor_gl_1k.jpg".into()
+                ))
+            );
+            assert_eq!(
+                m.metal_rough,
+                Some(GltfImage::Uri(
+                    "textures/chess_set_pieces_white_arm_1k.jpg".into()
+                ))
+            );
+            assert_eq!((m.metallic, m.roughness, m.normal_scale), (0.0, 1.0, 1.0));
+            assert_eq!(m.occlusion, None);
             // a bishop has two primitives of one material
             assert!(g.node("piece_bishop_white_01").unwrap().tri_count() > 100);
             assert!(g.node("piece_knight_white_01").unwrap().tri_count() > 100);

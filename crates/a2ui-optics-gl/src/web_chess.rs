@@ -83,6 +83,43 @@ struct Target {
 }
 
 /// The chess scene on its own canvas. Draws only when something changed.
+/// The glTF material maps a piece mesh can carry; the discriminant is the
+/// `map` code of `ChessRenderer::set_piece_map` and the order of the samplers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PieceMap {
+    Base = 0,
+    Normal = 1,
+    MetalRough = 2,
+    Occlusion = 3,
+}
+
+impl PieceMap {
+    const COUNT: usize = 4;
+    /// Sampler name prefixes in the mesh shader, one per map; the colour index
+    /// is appended.
+    const SAMPLERS: [&'static str; Self::COUNT] = crate::PIECE_MAP_SAMPLERS;
+
+    fn from_code(code: u8) -> Option<Self> {
+        Some(match code {
+            0 => Self::Base,
+            1 => Self::Normal,
+            2 => Self::MetalRough,
+            3 => Self::Occlusion,
+            _ => return None,
+        })
+    }
+
+    /// Only the base colour is colour data; the others are linear values.
+    fn is_srgb(self) -> bool {
+        self == Self::Base
+    }
+}
+
+/// `(metallic, roughness, normal scale, occlusion strength)` for a colour with
+/// no glTF material (an STL set): a polished dielectric. A glTF material that
+/// omits a factor gets glTF's own default from the reader instead.
+const DEFAULT_PBR: [f32; 4] = [0.0, 0.3, 1.0, 1.0];
+
 #[wasm_bindgen]
 pub struct ChessRenderer {
     gl: Gl,
@@ -95,8 +132,12 @@ pub struct ChessRenderer {
     meshes: [[Vec<Rc<GpuMesh>>; 6]; 2],
     /// Base-colour factor of the last glTF mesh loaded for each colour.
     base_color: [Option<[f32; 4]>; 2],
-    /// Base-colour texture per colour (sRGB), with a 1x1 white for the rest.
-    textures: [Option<WebGlTexture>; 2],
+    /// `(metallic, roughness, normal scale, occlusion strength)` of the last
+    /// glTF material loaded for each colour.
+    pbr: [Option<[f32; 4]>; 2],
+    /// `[colour][map]`: the glTF maps per colour (see [`PieceMap`]); a 1x1
+    /// white stands in where none is set, and the shader skips that map.
+    textures: [[Option<WebGlTexture>; PieceMap::COUNT]; 2],
     white: WebGlTexture,
     target: Option<Target>,
     float_target: bool,
@@ -164,7 +205,8 @@ impl ChessRenderer {
             empty_vao,
             meshes: Default::default(),
             base_color: [None; 2],
-            textures: [None, None],
+            pbr: [None; 2],
+            textures: Default::default(),
             white,
             target: None,
             float_target,
@@ -310,7 +352,14 @@ impl ChessRenderer {
         };
         for &c in colours {
             self.meshes[c][k as usize - 1] = vec![part.clone()];
-            self.base_color[c] = Some(m.material.base_color);
+            let mat = &m.material;
+            self.base_color[c] = Some(mat.base_color);
+            self.pbr[c] = Some([
+                mat.metallic,
+                mat.roughness,
+                mat.normal_scale,
+                mat.occlusion_strength,
+            ]);
         }
         self.dirty = true;
         Ok(n)
@@ -318,7 +367,7 @@ impl ChessRenderer {
 
     /// The base-colour texture of `color`'s glTF meshes (`0` white, `1` black,
     /// `2` both): `rgba` is `w * h * 4` bytes, top row first, sRGB-encoded, as
-    /// `getImageData` returns it. Mip-mapped and trilinear.
+    /// `getImageData` returns it. Same as `set_piece_map(color, 0, ...)`.
     pub fn set_piece_texture(
         &mut self,
         color: u8,
@@ -326,9 +375,25 @@ impl ChessRenderer {
         w: u32,
         h: u32,
     ) -> Result<(), JsValue> {
+        self.set_piece_map(color, 0, rgba, w, h)
+    }
+
+    /// One glTF map of `color`'s meshes (`0` white, `1` black, `2` both):
+    /// `map` 0 base colour (sRGB), 1 normal, 2 metallic-roughness (green =
+    /// roughness, blue = metal), 3 occlusion (red); 1..=3 are linear data.
+    /// `rgba` is `w * h * 4` bytes, top row first. Mip-mapped and trilinear.
+    pub fn set_piece_map(
+        &mut self,
+        color: u8,
+        map: u8,
+        rgba: &[u8],
+        w: u32,
+        h: u32,
+    ) -> Result<(), JsValue> {
         if color > 2 {
             return Err(err("color must be 0 (white), 1 (black) or 2 (both)"));
         }
+        let map = PieceMap::from_code(map).ok_or_else(|| err("map must be 0..=3"))?;
         if w == 0 || h == 0 || rgba.len() != w as usize * h as usize * 4 {
             return Err(err("rgba must be w * h * 4 bytes"));
         }
@@ -336,10 +401,15 @@ impl ChessRenderer {
         let tex = gl.create_texture().ok_or_else(|| err("create_texture"))?;
         gl.bind_texture(Gl::TEXTURE_2D, Some(&tex));
         gl.pixel_storei(Gl::UNPACK_ALIGNMENT, 1);
+        let internal = if map.is_srgb() {
+            Gl::SRGB8_ALPHA8
+        } else {
+            Gl::RGBA8
+        };
         gl.tex_image_2d_with_i32_and_i32_and_i32_and_format_and_type_and_opt_u8_array(
             Gl::TEXTURE_2D,
             0,
-            Gl::SRGB8_ALPHA8 as i32,
+            internal as i32,
             w as i32,
             h as i32,
             0,
@@ -354,11 +424,12 @@ impl ChessRenderer {
             Gl::LINEAR_MIPMAP_LINEAR as i32,
         );
         gl.tex_parameteri(Gl::TEXTURE_2D, Gl::TEXTURE_MAG_FILTER, Gl::LINEAR as i32);
+        let m = map as usize;
         for c in 0..2usize {
             if (color == 2 || usize::from(color) == c)
-                && let Some(old) = self.textures[c].replace(tex.clone())
+                && let Some(old) = self.textures[c][m].replace(tex.clone())
                 // both colours may hold one texture: delete it once
-                && self.textures[1 - c].as_ref() != Some(&old)
+                && self.textures[1 - c][m].as_ref() != Some(&old)
             {
                 self.gl.delete_texture(Some(&old));
             }
@@ -377,12 +448,16 @@ impl ChessRenderer {
             }
         }
         self.base_color = [None; 2];
+        self.pbr = [None; 2];
         let [t0, t1] = std::mem::take(&mut self.textures);
-        for t in [t0.clone(), t1.filter(|t| Some(t) != t0.as_ref())]
-            .into_iter()
-            .flatten()
-        {
-            self.gl.delete_texture(Some(&t));
+        for (a, b) in t0.into_iter().zip(t1) {
+            // a texture shared by both colours is deleted once
+            for t in [a.clone(), b.filter(|t| Some(t) != a.as_ref())]
+                .into_iter()
+                .flatten()
+            {
+                self.gl.delete_texture(Some(&t));
+            }
         }
         self.dirty = true;
     }
@@ -671,13 +746,26 @@ impl ChessRenderer {
             l("u_base").as_ref(),
             &[bw[0], bw[1], bw[2], bw[3], bb[0], bb[1], bb[2], bb[3]],
         );
-        let has = [0, 1].map(|c| i32::from(self.textures[c].is_some()));
-        gl.uniform1iv_with_i32_array(l("u_has_tex").as_ref(), &has);
+        // per colour: which maps are set, and the material's factors
+        let has: Vec<i32> = (0..2)
+            .flat_map(|c| (0..PieceMap::COUNT).map(move |m| (c, m)))
+            .map(|(c, m)| i32::from(self.textures[c][m].is_some()))
+            .collect();
+        gl.uniform4iv_with_i32_array(l("u_has").as_ref(), &has);
+        let pbr = |c: usize| self.pbr[c].unwrap_or(DEFAULT_PBR);
+        let (pw, pb) = (pbr(0), pbr(1));
+        gl.uniform4fv_with_f32_array(
+            l("u_pbr").as_ref(),
+            &[pw[0], pw[1], pw[2], pw[3], pb[0], pb[1], pb[2], pb[3]],
+        );
         for c in 0..2usize {
-            gl.active_texture(Gl::TEXTURE0 + c as u32);
-            let t = self.textures[c].as_ref().unwrap_or(&self.white);
-            gl.bind_texture(Gl::TEXTURE_2D, Some(t));
-            gl.uniform1i(l(&format!("u_tex{c}")).as_ref(), c as i32);
+            for (m, name) in PieceMap::SAMPLERS.iter().enumerate() {
+                let unit = (c * PieceMap::COUNT + m) as u32;
+                gl.active_texture(Gl::TEXTURE0 + unit);
+                let t = self.textures[c][m].as_ref().unwrap_or(&self.white);
+                gl.bind_texture(Gl::TEXTURE_2D, Some(t));
+                gl.uniform1i(l(&format!("{name}{c}")).as_ref(), unit as i32);
+            }
         }
         gl.active_texture(Gl::TEXTURE0);
         for (sq, &code) in self.board.iter().enumerate() {
@@ -813,6 +901,31 @@ impl GltfDoc {
             .into_iter()
             .map(String::from)
             .collect()
+    }
+
+    /// The URI of one of the node's material maps (`map` as in
+    /// `ChessRenderer::set_piece_map`), if it is a file reference.
+    pub fn map_uri(&self, node: &str, map: u8) -> Option<String> {
+        match self.map_image(node, map)? {
+            GltfImage::Uri(u) => Some(u),
+            GltfImage::Embedded { .. } => None,
+        }
+    }
+
+    /// The encoded bytes of one of the node's maps, if embedded in the file.
+    pub fn map_bytes(&self, node: &str, map: u8) -> Option<Vec<u8>> {
+        let img = self.map_image(node, map)?;
+        self.inner.image_bytes(&img).map(<[u8]>::to_vec)
+    }
+
+    fn map_image(&self, node: &str, map: u8) -> Option<GltfImage> {
+        let m = self.mesh(node).ok()?.material;
+        match PieceMap::from_code(map)? {
+            PieceMap::Base => m.texture,
+            PieceMap::Normal => m.normal,
+            PieceMap::MetalRough => m.metal_rough,
+            PieceMap::Occlusion => m.occlusion,
+        }
     }
 
     /// The URI of the node's base-colour texture, if it is a file reference.

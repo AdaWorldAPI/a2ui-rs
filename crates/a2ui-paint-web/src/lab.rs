@@ -398,7 +398,8 @@ mod tests {
             "GltfDoc.from_glb",
             "GltfDoc.from_gltf",
             "r.load_piece_gltf(",
-            "r.set_piece_texture(",
+            "r.set_piece_map(",
+            "doc.map_uri(",
             "<option value=\"polyhaven\">",
             "q.get('set')",
         ] {

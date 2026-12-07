@@ -195,18 +195,22 @@ async function loadPolyhaven(gen, mod) {
       }
     }
   }
-  // one base-colour texture per colour, named by the pawn's material
+  // the material's maps per colour, named by the pawn's material:
+  // 0 base colour, 1 normal, 2 metallic-roughness (ARM), 3 occlusion
+  const MAPS = ['base', 'normal', 'metal-rough', 'occlusion'];
   for (let colour = 0; colour < 2; colour++) {
     const node = PH_NODES.pawn[colour];
-    try {
-      const uri = doc.texture_uri(node);
+    for (let m = 0; m < MAPS.length; m++) {
+      const uri = doc.map_uri(node, m);
       if (!uri) continue;
-      const [rgba, w, h] = await decodeRgba(await fetchBytes(dir + uri), 'image/jpeg');
-      if (gen !== generation) return;
-      r.set_piece_texture(colour, rgba, w, h);
-      done.push(uri.split('/').pop());
-    } catch (e) {
-      failed.push('texture ' + (colour ? 'black' : 'white'));
+      try {
+        const [rgba, w, h] = await decodeRgba(await fetchBytes(dir + uri), 'image/jpeg');
+        if (gen !== generation) return;
+        r.set_piece_map(colour, m, rgba, w, h);
+        done.push(uri.split('/').pop());
+      } catch (e) {
+        failed.push(MAPS[m] + ' map ' + (colour ? 'black' : 'white'));
+      }
     }
   }
   doc.free();
