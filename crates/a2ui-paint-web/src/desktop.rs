@@ -46,8 +46,11 @@ pub(crate) const ALLOWED_HOSTS: [&str; 3] = [
 /// is sent inside the frame. The chess service (stockfish-rs `stockfish-web`, built with
 /// its `a2ui` skin) is on a Railway domain, a different site: it has no sign-in, so no
 /// cookie is needed in its frame.
-pub(crate) const PORTAL_HOSTS: [&str; 2] = [
+pub(crate) const PORTAL_HOSTS: [&str; 3] = [
     "portal.msgraph.de",
+    // The PowerShell Studio (powershell-rs `ps-studio`): the same site as this desktop.
+    // Its own token sign-in applies inside the window.
+    "ps.msgraph.de",
     "chess-production-9c25f26e.up.railway.app",
 ];
 
@@ -112,7 +115,7 @@ const STAFF: &[Role] = &[Role::Staff];
 
 /// The launcher pictograms (256 × 256 RGBA PNG, `assets/launcher/README.md`). The only
 /// files served under `/static/launcher/`.
-pub(crate) const ICONS: [(&str, &[u8]); 13] = [
+pub(crate) const ICONS: [(&str, &[u8]); 14] = [
     (
         "m365/outlook.png",
         include_bytes!("../assets/launcher/m365/outlook.png"),
@@ -156,10 +159,14 @@ pub(crate) const ICONS: [(&str, &[u8]); 13] = [
         include_bytes!("../assets/launcher/word-docs.png"),
     ),
     ("chess.png", include_bytes!("../assets/launcher/chess.png")),
+    (
+        "powershell.png",
+        include_bytes!("../assets/launcher/powershell.png"),
+    ),
 ];
 
 /// The registry: the only source of launch targets.
-pub(crate) const APPS: [App; 15] = [
+pub(crate) const APPS: [App; 16] = [
     App {
         id: "outlook",
         label: "Outlook",
@@ -288,6 +295,16 @@ pub(crate) const APPS: [App; 15] = [
         hint: "Brett und Analyse (Stockfish-Bewertung)",
         launch: Launch::Portal("https://chess-production-9c25f26e.up.railway.app/"),
         roles: ALL,
+    },
+    // The PowerShell Studio (powershell-rs `ps-studio`): script library, Codegraph,
+    // workflow and run views. Scripts run in that service, never in this desktop.
+    App {
+        id: "powershell-studio",
+        label: "PowerShell Studio",
+        icon: "powershell.png",
+        hint: "Skripte, Codegraph, Workflows und Läufe",
+        launch: Launch::Portal("https://ps.msgraph.de/"),
+        roles: STAFF,
     },
 ];
 
