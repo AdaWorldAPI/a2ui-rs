@@ -1,0 +1,65 @@
+name: Responsiveness
+
+# The chess scene's responsiveness gate (scripts/chess-perf-gate.cjs): the
+# shader's first-draw compile, a frame, and the page's longest stall while the
+# scene mounts, measured in headless Chromium on SwiftShader (the software GPU a
+# remote desktop without a GPU also gets). Each budget is a past freeze.
+
+on:
+  pull_request:
+    paths:
+      - "crates/a2ui-optics-gl/**"
+      - "crates/a2ui-paint-web/src/chess_scene.js"
+      - "scripts/chess-perf-gate.cjs"
+      - "scripts/build-optics-wasm.sh"
+      - ".github/workflows/perf.yml"
+  push:
+    branches: [main]
+
+concurrency:
+  group: perf-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  chess-scene:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: a2ui-rs
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: a2ui-rs
+      # the sibling the committed .cargo patch points at (see lint.yml)
+      - name: Checkout AdaWorldAPI/ndarray
+        uses: actions/checkout@v4
+        with:
+          repository: AdaWorldAPI/ndarray
+          path: ndarray
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          rust-src-dir: a2ui-rs
+          target: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: a2ui-rs
+      - name: wasm-bindgen CLI matching the resolved crate
+        run: |
+          cargo generate-lockfile
+          v=$(awk '/^name = "wasm-bindgen"$/{getline; gsub(/[",]/,""); print $3; exit}' Cargo.lock)
+          curl -fsSL "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/${v}/wasm-bindgen-${v}-x86_64-unknown-linux-musl.tar.gz" \
+            | tar -xz -C "$HOME/.cargo/bin" --strip-components=1 "wasm-bindgen-${v}-x86_64-unknown-linux-musl/wasm-bindgen"
+          wasm-bindgen --version
+      - run: ./scripts/build-optics-wasm.sh
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Playwright with Chromium
+        run: |
+          npm install --no-save --no-package-lock playwright@1
+          npx playwright install --with-deps chromium
+      - run: node scripts/chess-perf-gate.cjs

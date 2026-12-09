@@ -14,13 +14,13 @@ use a2ui_solid::stl::parse_binary_stl;
 use wasm_bindgen::prelude::*;
 use web_sys::{
     HtmlCanvasElement, WebGl2RenderingContext as Gl, WebGlBuffer, WebGlFramebuffer, WebGlProgram,
-    WebGlRenderbuffer, WebGlShader, WebGlTexture, WebGlVertexArrayObject,
+    WebGlRenderbuffer, WebGlShader, WebGlSync, WebGlTexture, WebGlVertexArrayObject,
 };
 
 use crate::chess::{
-    Board, Material, START_FEN, View, Viewport, board_from_bytes, camera, mesh_placement,
-    packed_knight, packed_profiles, parse_fen, pick, piece_materials, square_center, stand_fit,
-    traced_pieces, yup_bounds_to_zup,
+    Board, Material, START_FEN, View, Viewport, board_from_bytes, camera, gpu_tier, lod_scale,
+    mesh_placement, packed_knight, packed_profiles, parse_fen, pick, piece_materials,
+    square_center, stand_fit, traced_pieces, yup_bounds_to_zup,
 };
 use crate::{CHESS_BLIT, CHESS_FRAGMENT, CHESS_MESH_FRAGMENT, CHESS_MESH_VERTEX, VERTEX_SHADER};
 
@@ -43,6 +43,42 @@ fn compile(gl: &Gl, kind: u32, src: &str) -> Result<WebGlShader, JsValue> {
     } else {
         Err(err(gl.get_shader_info_log(&s).unwrap_or_default()))
     }
+}
+
+/// `COMPLETION_STATUS_KHR` of `KHR_parallel_shader_compile`.
+const COMPLETION_STATUS: u32 = 0x91B1;
+
+/// Links a program. With `deferred` (the context compiles in parallel) the link
+/// status is not asked for here: asking waits for the compile, which is what
+/// froze the page; [`ChessRenderer::ready`] asks once the compile is done.
+fn link_program(
+    gl: &Gl,
+    vs: &str,
+    fs: &str,
+    attribs: &[&str],
+    deferred: bool,
+) -> Result<WebGlProgram, JsValue> {
+    if !deferred {
+        return link(gl, vs, fs, attribs);
+    }
+    let v = shader(gl, Gl::VERTEX_SHADER, vs)?;
+    let f = shader(gl, Gl::FRAGMENT_SHADER, fs)?;
+    let p = gl.create_program().ok_or_else(|| err("create_program"))?;
+    gl.attach_shader(&p, &v);
+    gl.attach_shader(&p, &f);
+    for (i, a) in attribs.iter().enumerate() {
+        gl.bind_attrib_location(&p, i as u32, a);
+    }
+    gl.link_program(&p);
+    Ok(p)
+}
+
+/// A shader handed to the compiler, its status not asked for.
+fn shader(gl: &Gl, kind: u32, src: &str) -> Result<WebGlShader, JsValue> {
+    let s = gl.create_shader(kind).ok_or_else(|| err("create_shader"))?;
+    gl.shader_source(&s, src);
+    gl.compile_shader(&s);
+    Ok(s)
 }
 
 fn link(gl: &Gl, vs: &str, fs: &str, attribs: &[&str]) -> Result<WebGlProgram, JsValue> {
@@ -149,6 +185,12 @@ pub struct ChessRenderer {
     dirty: bool,
     frames: u32,
     init_ms: f64,
+    /// The fence after the last frame submitted without `sync`, and when it was
+    /// submitted: [`ChessRenderer::gpu_ms`] reads it without blocking.
+    fence: Option<(WebGlSync, f64)>,
+    /// Programs handed to a parallel compile whose link status is not read yet.
+    pending: bool,
+    parallel: bool,
 }
 
 /// March steps at full quality; [`ChessRenderer::render`] lowers it after a slow frame.
@@ -156,6 +198,45 @@ const FULL_STEPS: i32 = 160;
 const MIN_STEPS: i32 = 48;
 /// A frame slower than this (ms, measured with `sync`) lowers the step budget.
 const SLOW_FRAME_MS: f64 = 40.0;
+
+/// What the page should know about `canvas`'s GPU before it builds a renderer
+/// on it: the [`GpuTier`](crate::chess::GpuTier) in the low byte, and `0x100`
+/// when the context compiles shaders in parallel. Creates the canvas's WebGL2
+/// context, which [`ChessRenderer::new`] then reuses; errors without WebGL2.
+#[wasm_bindgen]
+pub fn chess_gpu_probe(canvas: &HtmlCanvasElement) -> Result<u32, JsValue> {
+    let gl: Gl = canvas
+        .get_context("webgl2")?
+        .ok_or_else(|| err("WebGL2 is not available"))?
+        .dyn_into()?;
+    const UNMASKED_RENDERER: u32 = 0x9246;
+    let unmasked = gl
+        .get_extension("WEBGL_debug_renderer_info")
+        .ok()
+        .flatten()
+        .is_some();
+    let name = gl
+        .get_parameter(if unmasked {
+            UNMASKED_RENDERER
+        } else {
+            Gl::RENDERER
+        })?
+        .as_string()
+        .unwrap_or_default();
+    let parallel = gl
+        .get_extension("KHR_parallel_shader_compile")
+        .ok()
+        .flatten()
+        .is_some();
+    Ok(u32::from(gpu_tier(&name) as u8) | if parallel { 0x100 } else { 0 })
+}
+
+/// The render scale after a frame of `ms` at `scale` (see
+/// [`lod_scale`](crate::chess::lod_scale)).
+#[wasm_bindgen]
+pub fn chess_lod_scale(scale: f32, ms: f32, ceiling: f32) -> f32 {
+    lod_scale(scale, ms, ceiling)
+}
 
 #[wasm_bindgen]
 impl ChessRenderer {
@@ -168,14 +249,22 @@ impl ChessRenderer {
             .get_context("webgl2")?
             .ok_or_else(|| err("WebGL2 is not available"))?
             .dyn_into()?;
-        let scene = link(&gl, VERTEX_SHADER, CHESS_FRAGMENT, &[])?;
-        let mesh = link(
+        // With parallel compilation the browser compiles off the page's thread
+        // and `ready` reports when it is done; without it the first use waits.
+        let parallel = gl
+            .get_extension("KHR_parallel_shader_compile")
+            .ok()
+            .flatten()
+            .is_some();
+        let scene = link_program(&gl, VERTEX_SHADER, CHESS_FRAGMENT, &[], parallel)?;
+        let mesh = link_program(
             &gl,
             CHESS_MESH_VERTEX,
             CHESS_MESH_FRAGMENT,
             &["a_pos", "a_nrm", "a_uv"],
+            parallel,
         )?;
-        let blit = link(&gl, VERTEX_SHADER, CHESS_BLIT, &[])?;
+        let blit = link_program(&gl, VERTEX_SHADER, CHESS_BLIT, &[], parallel)?;
         let empty_vao = gl
             .create_vertex_array()
             .ok_or_else(|| err("create_vertex_array"))?;
@@ -219,6 +308,9 @@ impl ChessRenderer {
             dirty: true,
             frames: 0,
             init_ms: now() - t0,
+            fence: None,
+            pending: parallel,
+            parallel,
         })
     }
 
@@ -506,14 +598,89 @@ impl ChessRenderer {
         self.frames += 1;
         self.dirty = false;
         let ms = now() - t0;
-        if sync && ms > SLOW_FRAME_MS && self.steps > MIN_STEPS {
-            self.steps = (self.steps * 3 / 4).max(MIN_STEPS);
+        if sync {
+            self.after_frame(ms);
+        } else if self.fence.is_none() {
+            // timed without stalling the page: the fence signals when the GPU is
+            // done, and `gpu_ms` polls it from a later animation frame
+            if let Some(f) = self.gl.fence_sync(Gl::SYNC_GPU_COMMANDS_COMPLETE, 0) {
+                self.gl.flush();
+                self.fence = Some((f, t0));
+            }
         }
         Ok(ms)
+    }
+
+    /// How long the GPU took for the last frame drawn without `sync`, in ms from
+    /// its submission until the GPU finished, or `-1` while it is still running
+    /// (or nothing is being timed). Never waits: call it once per animation
+    /// frame. The resolution is that of the polling, about one display frame.
+    /// A slow frame lowers the step budget, as a `sync` frame does.
+    pub fn gpu_ms(&mut self) -> f64 {
+        let Some((fence, t0)) = &self.fence else {
+            return -1.0;
+        };
+        let status = self.gl.get_sync_parameter(fence, Gl::SYNC_STATUS);
+        if status.as_f64() != Some(f64::from(Gl::SIGNALED)) {
+            return -1.0;
+        }
+        let ms = now() - t0;
+        self.gl.delete_sync(Some(fence));
+        self.fence = None;
+        self.after_frame(ms);
+        ms
+    }
+
+    /// Whether the context compiles shaders off the page's thread
+    /// (`KHR_parallel_shader_compile`). Without it the first frame waits for the
+    /// compile, which on a weak or software GPU takes seconds.
+    #[wasm_bindgen(getter)]
+    pub fn parallel_compile(&self) -> bool {
+        self.parallel
+    }
+
+    /// Whether the programs are compiled and linked, so drawing will not wait
+    /// for the compiler. Never waits: poll it once per animation frame before
+    /// the first [`render`](Self::render). Errors with the compiler's log if a
+    /// program failed. Without parallel compilation it is always `true` (the
+    /// compile then happens at the first draw).
+    pub fn ready(&mut self) -> Result<bool, JsValue> {
+        if !self.pending {
+            return Ok(true);
+        }
+        let gl = &self.gl;
+        for p in [&self.scene, &self.mesh, &self.blit] {
+            if gl.get_program_parameter(p, COMPLETION_STATUS).as_bool() == Some(false) {
+                return Ok(false);
+            }
+        }
+        for p in [&self.scene, &self.mesh, &self.blit] {
+            if gl.get_program_parameter(p, Gl::LINK_STATUS).as_bool() != Some(true) {
+                return Err(err(gl.get_program_info_log(p).unwrap_or_default()));
+            }
+        }
+        self.pending = false;
+        Ok(true)
+    }
+
+    /// Whether the browser took the WebGL context away (a GPU reset, or a
+    /// frame the driver's watchdog killed). Nothing is drawn after that.
+    pub fn context_lost(&self) -> bool {
+        self.gl.is_context_lost()
     }
 }
 
 impl ChessRenderer {
+    /// A slow frame lowers the march-step budget for the next one: in proportion
+    /// to how slow it was (cost grows about linearly with steps), at least a
+    /// quarter, never below `MIN_STEPS`.
+    fn after_frame(&mut self, ms: f64) {
+        if ms > SLOW_FRAME_MS && self.steps > MIN_STEPS {
+            let k = (SLOW_FRAME_MS / ms).clamp(0.25, 0.75);
+            self.steps = ((f64::from(self.steps) * k) as i32).max(MIN_STEPS);
+        }
+    }
+
     fn set(&mut self, f: impl FnOnce(&mut Self)) {
         f(self);
         self.dirty = true;
@@ -725,6 +892,9 @@ impl ChessRenderer {
         gl.uniform4fv_with_f32_array(l("u_blob_b").as_ref(), b.as_flattened());
         gl.uniform1f(l("u_blend").as_ref(), k);
         gl.uniform1i(l("u_steps").as_ref(), self.steps);
+        gl.uniform1i(l("u_inner").as_ref(), 64);
+        gl.uniform1i(l("u_six").as_ref(), 6);
+        gl.uniform1i(l("u_blobs").as_ref(), a.len() as i32);
         let meshed: Vec<i32> = self
             .meshes
             .iter()
@@ -856,9 +1026,14 @@ impl ChessRenderer {
             // 2. board reflection term: refl * (mirrored mesh where one was drawn,
             //    else the traced reflection); everything that is not the board's
             //    top clears to zero
+            //    A matte board has no reflection term: pass 1 would trace every
+            //    pixel only to write the zeros the clear above already wrote,
+            //    so it is skipped (on a weak GPU that is half the frame).
             gl.enable(Gl::BLEND);
-            gl.blend_func_separate(Gl::ONE_MINUS_DST_ALPHA, Gl::SRC_ALPHA, Gl::ZERO, Gl::ZERO);
-            self.draw_scene(size, 1);
+            if self.reflections {
+                gl.blend_func_separate(Gl::ONE_MINUS_DST_ALPHA, Gl::SRC_ALPHA, Gl::ZERO, Gl::ZERO);
+                self.draw_scene(size, 1);
+            }
             // 3. everything else, added
             gl.blend_func_separate(Gl::ONE, Gl::ONE, Gl::ONE, Gl::ZERO);
             self.draw_scene(size, 2);

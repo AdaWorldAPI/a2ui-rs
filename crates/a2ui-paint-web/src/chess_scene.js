@@ -10,9 +10,14 @@
 //     models: 'https://host/models/',  // piece sets: <models>pawn.stl, crystal/, polyhaven/
 //     set: 'polyhaven', material: 'model', view: 'iso', fen: '<FEN>',
 //     reflections: false,               // matte board (default true)
-//     scale: 0.6,                       // render resolution 0.25 .. 1 (default 1)
+//     scale: 0.6,                       // render resolution 0.25 .. 1 (default 1;
+//                                       // 0.5 on an integrated GPU under autoScale)
 //     autoScale: true,                  // lower scale after slow frames (default true)
 //     onScale: (scale) => {},           // the automatic level of detail changed scale
+//     onReflections: (on) => {},        // the automatic level of detail turned them off
+//     onFail: (reason) => {},           // the GPU cannot carry the scene (context
+//                                       // lost, or too slow at the lowest scale);
+//                                       // nothing is drawn after this
 //     onPick: (square) => {},           // a1 = 0 ... h8 = 63; called per click
 //     onPieces: (text) => {},           // what the set loaded, what did not
 //     onFrame: () => {},                // after every rendered frame
@@ -59,41 +64,106 @@ async function decodeRgba(bytes, mime) {
   return [new Uint8Array(d.data.buffer), c.width, c.height];
 }
 
+// Resolves once the scene can draw without stalling the page: the shaders are
+// compiled off the page's thread where the browser can (KHR_parallel_shader_
+// compile), and the canvas stays invisible (laid out, so it keeps its size)
+// until then. Whatever the page shows first stays usable meanwhile; mount the
+// scene after that first screen, never ahead of it. A software GPU (a remote
+// desktop without one) that cannot compile in parallel rejects: the first
+// draw would freeze the page for seconds, so the page keeps its plain view.
 export async function mountChessScene(canvas, opts = {}) {
   const glue = await import(new URL('a2ui_optics_gl.js', import.meta.url).href);
   await glue.default({ module_or_path: new URL('a2ui_optics_gl_bg.wasm', import.meta.url) });
+  // the GPU tier (0 unknown, 1 integrated, 2 software) and parallel compile
+  const probe = glue.chess_gpu_probe(canvas);
+  const tier = opts.autoScale !== false ? probe & 0xff : 0;
+  if (tier === 2 && !(probe & 0x100)) {
+    throw new Error('software GPU without parallel shader compile: the first frame would stall the page');
+  }
   const r = new glue.ChessRenderer(canvas);
+  const shown = canvas.style.visibility;
+  canvas.style.visibility = 'hidden';
+  await new Promise((resolve, reject) => {
+    (function wait() {
+      try { if (r.ready()) resolve(); else requestAnimationFrame(wait); } catch (e) { reject(e); }
+    })();
+  });
   const models = (opts.models || '/models/').replace(/\/?$/, '/');
   const onPick = opts.onPick || (() => {});
   const onPieces = opts.onPieces || (() => {});
   const onFrame = opts.onFrame || (() => {});
   const onScale = opts.onScale || (() => {});
-  let generation = 0, queued = false, last = -1;
+  const onFail = opts.onFail || (() => {});
+  const onReflections = opts.onReflections || (() => {});
+  let reflections = opts.reflections !== false;
+  let generation = 0, queued = false, last = -1, failed = false, timing = false;
 
-  // Automatic level of detail: a frame slower than SLOW_MS is drawn once more
-  // to confirm it (the first frame after a load also uploads meshes and
-  // textures), and two slow frames in a row lower `scale` by a quarter, down
-  // to MIN_SCALE. Choosing a scale by hand (`setScale`) turns this off.
-  const SLOW_MS = 50, MIN_SCALE = 0.25;
-  let auto = opts.autoScale !== false, slow = 0;
-  function adapt(ms) {
-    if (!auto || ms <= SLOW_MS || scale <= MIN_SCALE) { slow = 0; return; }
-    if (++slow < 2) { schedule(); return; }
-    slow = 0;
-    scale = Math.max(MIN_SCALE, Math.round(scale * 0.75 * 20) / 20);
+  function fail(reason) {
+    if (failed) return;
+    failed = true;
+    onFail(reason);
+  }
+  canvas.addEventListener('webglcontextlost', () => fail('the GPU context was lost'));
+
+  // Frames are timed without stalling the page: the renderer puts a fence after
+  // the frame and `gpu_ms` is polled once per animation frame until the GPU has
+  // finished. (A blocking readback here froze the whole tab for as long as a
+  // slow integrated GPU took to trace one frame.)
+  function poll() {
+    if (failed) return;
+    const ms = r.gpu_ms();
+    if (ms < 0) { requestAnimationFrame(poll); return; }
+    timing = false;
+    last = ms;
+    onFrame();
+    adapt(ms);
+  }
+
+  // Automatic level of detail, effects first. A slow frame turns the board's
+  // reflections off (they trace a second ray per board pixel) before it touches
+  // resolution; reflections switched off here stay off. Then the renderer's
+  // `chess_lod_scale` picks the scale predicted to meet its target in ONE step
+  // (instead of a quarter per two frames), and climbs back after fast frames
+  // without oscillating. Still too slow at MIN_SCALE means the GPU cannot
+  // carry the scene: onFail. Choosing a scale by hand (`setScale`) turns all
+  // this off.
+  const SLOW_MS = 50, MIN_SCALE = 0.25, GIVE_UP_MS = 400;
+  let auto = opts.autoScale !== false;
+  function rescale(next) {
+    if (next === scale) return false;
+    scale = next;
     onScale(scale);
     resize();
+    return true;
+  }
+  function adapt(ms) {
+    if (!auto) return;
+    if (ms <= SLOW_MS) { rescale(glue.chess_lod_scale(scale, ms, ceiling)); return; }
+    if (reflections) {
+      reflections = false;
+      r.set_reflections(false);
+      onReflections(false);
+      schedule();
+      return;
+    }
+    if (scale <= MIN_SCALE) {
+      if (ms > GIVE_UP_MS) fail('too slow: ' + Math.round(ms) + ' ms per frame');
+      return;
+    }
+    if (rescale(glue.chess_lod_scale(scale, ms, ceiling))) schedule();
   }
 
   function schedule() {
-    if (queued) return;
+    if (queued || failed) return;
     queued = true;
     requestAnimationFrame(() => {
       queued = false;
-      const ms = r.render(true);
-      if (ms >= 0) last = ms;
-      onFrame();
-      if (ms >= 0) adapt(ms);
+      if (failed) return;
+      if (r.context_lost()) { fail('the GPU context was lost'); return; }
+      const ms = r.render(false);
+      if (ms < 0) return;
+      if (!timing) { timing = true; requestAnimationFrame(poll); }
+      else onFrame();
     });
   }
 
@@ -104,6 +174,16 @@ export async function mountChessScene(canvas, opts = {}) {
   const MAX_DPR = 1.5, MAX_SIDE = 960;
   let scale = clampScale(opts.scale);
   function clampScale(v) { const x = Number(v); return x >= 0.25 && x <= 1 ? x : 1; }
+  // Under the automatic level of detail an integrated GPU starts at half
+  // resolution (a quarter of the pixels) and a software one (a remote desktop
+  // without a GPU) at the lowest with reflections off, so the first frame is
+  // not the most expensive one.
+  const start = tier === 2 ? MIN_SCALE : tier === 1 ? 0.5 : 1;
+  const weak = scale > start;
+  if (weak) scale = start;
+  if (tier === 2 && reflections) { reflections = false; r.set_reflections(false); onReflections(false); }
+  // how far the automatic level of detail may climb back
+  const ceiling = clampScale(opts.scale);
   function resize() {
     const b = canvas.getBoundingClientRect();
     const dpr = scale * Math.min(window.devicePixelRatio || 1, MAX_DPR,
@@ -227,7 +307,9 @@ export async function mountChessScene(canvas, opts = {}) {
   if (opts.reflections === false) r.set_reflections(false);
   if (opts.fen) r.set_position(opts.fen);
   resize();
+  if (weak) onScale(scale);
   schedule();
+  canvas.style.visibility = shown;
   if (opts.set !== null) loadSet(SETS.includes(opts.set) ? opts.set : 'jacob');
 
   return {
@@ -240,8 +322,9 @@ export async function mountChessScene(canvas, opts = {}) {
     setView(v) { const ok = r.set_view(v); if (ok) schedule(); return ok; },
     setMaterial(m) { const ok = r.set_material(m); if (ok) schedule(); return ok; },
     setPosition(fen) { r.set_position(fen); schedule(); },
-    setReflections(on) { r.set_reflections(!!on); schedule(); },
+    setReflections(on) { reflections = !!on; r.set_reflections(reflections); schedule(); },
     setScale(v) { auto = false; scale = clampScale(v); resize(); schedule(); },
+    failed: () => failed,
     scale: () => scale,
   };
 }

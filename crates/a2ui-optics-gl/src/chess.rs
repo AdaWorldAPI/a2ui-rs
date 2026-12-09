@@ -494,9 +494,151 @@ pub fn packed_knight() -> ([[f32; 4]; 7], [[f32; 4]; 7], f32) {
     (a, b, KNIGHT_BLEND)
 }
 
+/// How much GPU a WebGL renderer string suggests.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum GpuTier {
+    /// A discrete GPU, or a renderer string that does not say.
+    Unknown = 0,
+    /// An integrated GPU (Intel, phone GPUs): start at half resolution.
+    Integrated = 1,
+    /// A software rasterizer, which is also what a remote desktop session
+    /// (Citrix, VMware, Hyper-V) without a virtual GPU gets: start at the lowest
+    /// resolution without reflections, or not at all when the first draw would
+    /// compile on the page's thread.
+    Software = 2,
+}
+
+/// The [`GpuTier`] of a renderer string (`UNMASKED_RENDERER_WEBGL`, else
+/// `RENDERER`), matched case-insensitively.
+#[must_use]
+pub fn gpu_tier(renderer: &str) -> GpuTier {
+    const SOFTWARE: [&str; 11] = [
+        "swiftshader",
+        "llvmpipe",
+        "softpipe",
+        "software",
+        "basic render",
+        "citrix",
+        "vmware",
+        "svga",
+        "virtualbox",
+        "hyper-v",
+        "parallels",
+    ];
+    const INTEGRATED: [&str; 5] = ["intel", "mali", "adreno", "powervr", "videocore"];
+    let r = renderer.to_ascii_lowercase();
+    if SOFTWARE.iter().any(|w| r.contains(w)) {
+        GpuTier::Software
+    } else if INTEGRATED.iter().any(|w| r.contains(w)) {
+        GpuTier::Integrated
+    } else {
+        GpuTier::Unknown
+    }
+}
+
+/// The lowest render scale the automatic level of detail goes to.
+pub const LOD_MIN_SCALE: f32 = 0.25;
+/// A frame slower than this (ms) lowers the scale.
+pub const LOD_SLOW_MS: f32 = 50.0;
+/// The frame time (ms) a new scale is chosen to meet.
+pub const LOD_TARGET_MS: f32 = 30.0;
+
+/// The render scale after a frame of `ms` at `scale`. The traced cost grows with
+/// the pixel count, i.e. with `scale²`, so a slow frame jumps straight to the
+/// scale predicted to meet [`LOD_TARGET_MS`] (at most halving it: the first frame
+/// after a load also uploads meshes and textures), down to [`LOD_MIN_SCALE`]. A
+/// fast frame climbs back the same way, by at most a quarter and never past
+/// `ceiling`, only as far as the prediction stays within the target, so the two
+/// directions cannot alternate. Scales are on a 0.05 grid. A frame between the
+/// target and [`LOD_SLOW_MS`] keeps the scale.
+#[must_use]
+pub fn lod_scale(scale: f32, ms: f32, ceiling: f32) -> f32 {
+    if ms.is_nan() || ms <= 0.0 || !scale.is_finite() {
+        return scale;
+    }
+    let grid = |x: f32| (x * 20.0).floor() / 20.0;
+    let k = (LOD_TARGET_MS / ms).sqrt();
+    if ms > LOD_SLOW_MS {
+        grid(scale * k.max(0.5)).max(LOD_MIN_SCALE).min(scale)
+    } else if ms < LOD_TARGET_MS {
+        grid(scale * k.min(1.25)).min(ceiling).max(scale)
+    } else {
+        scale
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn renderer_strings_sort_into_tiers() {
+        let cases = [
+            (
+                "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero)), SwiftShader driver)",
+                GpuTier::Software,
+            ),
+            (
+                "ANGLE (Microsoft, Microsoft Basic Render Driver Direct3D11 vs_5_0 ps_5_0)",
+                GpuTier::Software,
+            ),
+            ("llvmpipe (LLVM 15.0.7, 256 bits)", GpuTier::Software),
+            (
+                "ANGLE (VMware, Inc., VMware SVGA 3D Direct3D11 vs_5_0 ps_5_0)",
+                GpuTier::Software,
+            ),
+            (
+                "ANGLE (Intel, Intel(R) UHD Graphics 620 Direct3D11 vs_5_0 ps_5_0, D3D11)",
+                GpuTier::Integrated,
+            ),
+            ("Mali-G78", GpuTier::Integrated),
+            (
+                "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11 vs_5_0 ps_5_0, D3D11)",
+                GpuTier::Unknown,
+            ),
+            ("WebKit WebGL", GpuTier::Unknown),
+        ];
+        for (s, want) in cases {
+            assert_eq!(gpu_tier(s), want, "{s}");
+        }
+    }
+
+    #[test]
+    fn a_slow_frame_jumps_to_the_predicted_scale_in_one_step() {
+        // 4x the target at full scale: half the side is a quarter of the pixels
+        assert_eq!(lod_scale(1.0, 120.0, 1.0), 0.5);
+        // 1.5x the slow bound: sqrt(30/75) = 0.632 -> 0.6
+        assert_eq!(lod_scale(1.0, 75.0, 1.0), 0.6);
+        // never more than halved, never below the floor
+        assert_eq!(lod_scale(1.0, 10_000.0, 1.0), 0.5);
+        assert_eq!(lod_scale(0.3, 10_000.0, 1.0), LOD_MIN_SCALE);
+        // already at the floor: stays
+        assert_eq!(lod_scale(LOD_MIN_SCALE, 10_000.0, 1.0), LOD_MIN_SCALE);
+    }
+
+    #[test]
+    fn frames_near_the_target_keep_the_scale() {
+        for ms in [30.0, 40.0, 50.0] {
+            assert_eq!(lod_scale(0.6, ms, 1.0), 0.6, "{ms}");
+        }
+        assert_eq!(lod_scale(0.6, 0.0, 1.0), 0.6);
+        assert_eq!(lod_scale(0.6, f32::NAN, 1.0), 0.6);
+    }
+
+    #[test]
+    fn a_fast_frame_climbs_back_but_not_past_the_ceiling() {
+        // twice as fast as needed: up by the capped quarter
+        assert_eq!(lod_scale(0.5, 7.5, 1.0), 0.6);
+        assert_eq!(lod_scale(0.9, 1.0, 1.0), 1.0);
+        assert_eq!(lod_scale(0.5, 1.0, 0.55), 0.55);
+        // the step up is predicted to stay within the target, so it does not
+        // trigger a step down: cost at the new scale = ms * (new/old)^2
+        let (old, ms) = (0.5_f32, 20.0_f32);
+        let new = lod_scale(old, ms, 1.0);
+        assert!(new > old);
+        assert!(ms * (new / old).powi(2) <= LOD_TARGET_MS);
+    }
 
     const VP: Viewport = Viewport {
         w: 1200.0,
