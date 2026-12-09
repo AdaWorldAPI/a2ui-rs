@@ -38,6 +38,7 @@ features = [
     "WebGlProgram",
     "WebGlRenderbuffer",
     "WebGlShader",
+    "WebGlSync",
     "WebGlTexture",
     "WebGlUniformLocation",
     "WebGlVertexArrayObject",

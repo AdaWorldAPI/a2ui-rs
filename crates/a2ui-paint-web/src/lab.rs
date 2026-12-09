@@ -433,7 +433,15 @@ mod tests {
             "setScale(v)",
             // automatic level of detail, off once a scale is chosen by hand
             "SLOW_MS = 50, MIN_SCALE = 0.25",
+            "glue.chess_lod_scale(",
             "setScale(v) { auto = false;",
+            // the first screen is never held up: frames are timed by a fence,
+            // the compile is awaited without blocking, a software GPU that
+            // would compile on the page's thread keeps the plain view
+            "r.gpu_ms()",
+            "r.ready()",
+            "glue.chess_gpu_probe(canvas)",
+            "webglcontextlost",
         ] {
             assert!(CHESS_SCENE_JS.contains(f), "{f}");
         }
@@ -447,6 +455,8 @@ mod tests {
                 "Math.sin",
                 "Math.cos",
                 "getContext('webgl",
+                // a blocking frame: it froze the tab on a slow GPU
+                "r.render(true)",
                 "createImageData",
                 "onclick=",
             ] {
