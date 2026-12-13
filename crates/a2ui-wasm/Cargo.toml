@@ -24,9 +24,15 @@ ogar-render-askama = { git = "https://github.com/AdaWorldAPI/OGAR", branch = "ma
 # wasm-bindgen surface for browser consumers — feature-gated so the native
 # rlib + tests build without it.
 wasm-bindgen = { version = "0.2", optional = true }
+# The spatial client (feature `spatial`): the sealed session transport and the
+# spatial skin. a2ui-server compiles for wasm32-unknown-unknown; the client
+# only seals and opens frames, it never establishes a session.
+a2ui-server = { path = "../a2ui-server", optional = true }
+a2ui-paint = { path = "../a2ui-paint", optional = true }
 
 [features]
 wasm = ["dep:wasm-bindgen"]
+spatial = ["dep:a2ui-server", "dep:a2ui-paint"]
 
 [dev-dependencies]
 # The paint tier — used ONLY by the G5 reusability test to prove a second
