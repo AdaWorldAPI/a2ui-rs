@@ -69,6 +69,7 @@ pub fn routes(app: Router) -> Router {
         .route("/lab/optics/hub", get(hub_page))
         .route("/lab/optics/chess", get(chess_page))
         .route("/lab/optics/gl/{file}", get(gl_file))
+        .route("/lab/spatial/{file}", get(spatial_file))
 }
 
 async fn hub_page() -> Html<&'static str> {
@@ -214,6 +215,47 @@ fn gl_file_name(name: &str) -> Option<&'static str> {
     })
 }
 
+/// The spatial client's files (`a2ui-wasm` with `wasm,spatial`), served the
+/// same way: a whitelist of three names.
+fn spatial_file_name(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "a2ui_wasm.js" => "text/javascript; charset=utf-8",
+        "a2ui_wasm_bg.wasm" => "application/wasm",
+        "a2ui_wasm.d.ts" => "text/plain; charset=utf-8",
+        _ => return None,
+    })
+}
+
+/// `SPATIAL_PKG`, else the build output of `scripts/build-spatial-wasm.sh`.
+fn spatial_pkg_dir() -> std::path::PathBuf {
+    std::env::var("SPATIAL_PKG").map_or_else(
+        |_| concat!(env!("CARGO_MANIFEST_DIR"), "/../a2ui-wasm/pkg").into(),
+        Into::into,
+    )
+}
+
+/// The spatial client, imported by a page on another origin (the chess
+/// service's game page seals its picks with it), so it carries CORS like the
+/// renderer.
+async fn spatial_file(axum::extract::Path(file): axum::extract::Path<String>) -> Response {
+    let Some(mime) = spatial_file_name(&file) else {
+        return (StatusCode::NOT_FOUND, "no such spatial client file").into_response();
+    };
+    let path = spatial_pkg_dir().join(&file);
+    match tokio::task::spawn_blocking(move || std::fs::read(&path).map_err(|e| (path, e))).await {
+        Ok(Ok(bytes)) => ([(header::CONTENT_TYPE, mime), ANY_ORIGIN], bytes).into_response(),
+        Ok(Err((path, e))) => (
+            StatusCode::NOT_FOUND,
+            format!(
+                "{} is missing: {e} — run ./scripts/build-spatial-wasm.sh",
+                path.display()
+            ),
+        )
+            .into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
 /// `OPTICS_GL_PKG`, else the build output of `scripts/build-optics-wasm.sh`.
 fn gl_pkg_dir() -> std::path::PathBuf {
     std::env::var("OPTICS_GL_PKG").map_or_else(
@@ -355,6 +397,26 @@ mod tests {
         assert_eq!(q.render().len(), 370 * 260 * 4);
         assert_eq!((q.light.halo, q.strength), (0.45, 1.0));
         assert_eq!(RearQuery::parse("w=99999").width, MAX_EDGE);
+    }
+
+    /// The spatial client is served by name only, like the renderer.
+    #[test]
+    fn the_spatial_client_serves_only_its_files() {
+        for ok in ["a2ui_wasm.js", "a2ui_wasm_bg.wasm", "a2ui_wasm.d.ts"] {
+            assert!(spatial_file_name(ok).is_some(), "{ok}");
+        }
+        for bad in [
+            "../Cargo.toml",
+            "a2ui_wasm.js/../../x",
+            "a2ui_optics_gl.js",
+            "",
+        ] {
+            assert!(spatial_file_name(bad).is_none(), "{bad}");
+        }
+        assert_eq!(
+            spatial_file_name("a2ui_wasm_bg.wasm"),
+            Some("application/wasm")
+        );
     }
 
     /// The GPU page serves exactly the renderer's files and nothing else.

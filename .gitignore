@@ -12,3 +12,6 @@ Cargo.lock
 
 # wasm-bindgen output of scripts/build-optics-wasm.sh — a build artifact.
 crates/a2ui-optics-gl/pkg/
+
+# wasm-bindgen output of scripts/build-spatial-wasm.sh — a build artifact.
+crates/a2ui-wasm/pkg/

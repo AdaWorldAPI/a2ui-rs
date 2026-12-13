@@ -49,6 +49,10 @@ use ogar_render_askama::{ActionRef, FieldView, render_field_view};
 // internal import path. These are OGAR-owned, consumer-agnostic types.
 pub use ogar_render_askama::{ActionRef as SurfaceAction, FieldView as SurfaceField};
 
+/// The spatial client: sealed node frames to a spatial scene, picks sealed up.
+#[cfg(feature = "spatial")]
+pub mod spatial;
+
 /// The number of content-blind facet bytes a node carries (V3 le-contract §3).
 const FACET_LEN: usize = 12;
 

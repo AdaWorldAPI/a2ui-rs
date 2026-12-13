@@ -85,6 +85,8 @@ jobs:
       # The optional PWA shell (Dockerfile.pwa.railway) is off in the default
       # build, so it needs its own line or it is never compiled here.
       - run: cargo clippy -p a2ui-paint-web --all-targets --features pwa -- -D warnings
+      # The spatial client and its wasm handle are off by default too.
+      - run: cargo clippy -p a2ui-wasm --all-targets --features wasm,spatial -- -D warnings
 
   test:
     runs-on: ubuntu-latest
@@ -110,3 +112,4 @@ jobs:
           workspaces: a2ui-rs
       - run: cargo test --workspace
       - run: cargo test -p a2ui-paint-web --features pwa
+      - run: cargo test -p a2ui-wasm --features spatial
