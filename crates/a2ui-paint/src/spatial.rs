@@ -148,11 +148,25 @@ pub enum SpatialRefusal {
     NotPermitted(u32),
 }
 
+/// The node the scene's objects hang off (a board, an assembly) and the
+/// actions it exposes. It has no placement of its own, but it can be the
+/// target of an action: a chess move is invoked on the position, not on a
+/// piece.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpatialRoot {
+    /// The root node's key.
+    pub key: [u8; 16],
+    /// The action ordinals the root exposes.
+    pub actions: Vec<u32>,
+}
+
 /// The realized objects of one projection revision.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct SpatialScene {
     /// The projection revision every object carries.
     pub revision: u64,
+    /// The root node, when the consumer names one.
+    pub root: Option<SpatialRoot>,
     /// The placed objects, in node order. Nodes without a placement are absent.
     pub objects: Vec<SpatialObject>,
 }
@@ -164,11 +178,22 @@ impl SpatialScene {
     pub fn from_nodes(nodes: &[SpatialNode<'_>], binding: &SpatialBinding, revision: u64) -> Self {
         Self {
             revision,
+            root: None,
             objects: nodes
                 .iter()
                 .filter_map(|n| project(n, binding, revision))
                 .collect(),
         }
+    }
+
+    /// The same scene with root node `key`, exposing `actions`.
+    #[must_use]
+    pub fn with_root(mut self, key: [u8; 16], actions: &[ActionRef]) -> Self {
+        self.root = Some(SpatialRoot {
+            key,
+            actions: actions.iter().map(|a| a.ordinal).collect(),
+        });
+        self
     }
 
     /// The object realizing node `key`.
@@ -183,16 +208,21 @@ impl SpatialScene {
     }
 
     /// The `ActionInvoke` up-frame LE bytes invoking `ordinal` on node `key`
-    /// with `args`. Refused when the node is not in the scene or does not
-    /// expose the ordinal; the server checks again and stays the authority.
+    /// (a placed object or the root) with `args`. Refused when the node is not
+    /// in the scene or does not expose the ordinal; the server checks again
+    /// and stays the authority.
     pub fn action_frame(
         &self,
         key: [u8; 16],
         ordinal: u32,
         args: Vec<u8>,
     ) -> Result<Vec<u8>, SpatialRefusal> {
-        let object = self.object(&key).ok_or(SpatialRefusal::UnknownNode)?;
-        if !object.permits(ordinal) {
+        let permitted = match (&self.root, self.object(&key)) {
+            (_, Some(object)) => object.permits(ordinal),
+            (Some(root), None) if root.key == key => root.actions.contains(&ordinal),
+            _ => return Err(SpatialRefusal::UnknownNode),
+        };
+        if !permitted {
             return Err(SpatialRefusal::NotPermitted(ordinal));
         }
         Ok(a2ui_core::Frame::ActionInvoke(a2ui_core::ActionInvoke {
@@ -349,6 +379,18 @@ mod tests {
         assert_eq!(
             scene.action_frame([5; 16], 0, Vec::new()),
             Err(SpatialRefusal::UnknownNode)
+        );
+        // The root is a target too, with its own actions.
+        let rooted = SpatialScene::from_nodes(&[node(2, &fields, &[])], &BOARD, 0)
+            .with_root([9; 16], &actions);
+        assert!(rooted.action_frame([9; 16], 0, vec![12, 28, 0]).is_ok());
+        assert_eq!(
+            rooted.action_frame([9; 16], 1, Vec::new()),
+            Err(SpatialRefusal::NotPermitted(1))
+        );
+        assert_eq!(
+            rooted.action_frame([2; 16], 0, Vec::new()),
+            Err(SpatialRefusal::NotPermitted(0))
         );
         // A node that exposes nothing permits nothing.
         let bare = SpatialScene::from_nodes(&[node(2, &fields, &[])], &BOARD, 0);
