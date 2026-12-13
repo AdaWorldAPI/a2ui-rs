@@ -421,7 +421,7 @@ const PAGE: &str = r##"<!doctype html><html lang="de"><meta charset="utf-8">
 *{box-sizing:border-box}
 html,body{margin:0;height:100%}
 body{font:14px/1.4 ui-sans-serif,system-ui,"Segoe UI",sans-serif;color:#1b2430;background:#e8ecf2;display:grid;grid-template-rows:44px 1fr 40px;grid-template-columns:64px 1fr;overflow:hidden}
-.top{grid-column:1/3;display:flex;align-items:center;gap:14px;padding:0 14px;background:#1f2a3a;color:#e9eef6}
+.top{grid-column:1/3;display:flex;align-items:center;gap:14px;padding:0 14px;background:#1f2a3a;color:#e9eef6;min-width:0;overflow:hidden;white-space:nowrap}
 .top b{font-size:15px;letter-spacing:.02em}
 .top .role{opacity:.7;font-size:12px}
 .top .sp{flex:1}
@@ -431,7 +431,11 @@ body{font:14px/1.4 ui-sans-serif,system-ui,"Segoe UI",sans-serif;color:#1b2430;b
 .rail-app:hover,.rail-app:focus-visible{background:#e2e8f1}
 .rail-app .txt,.rail-app .out{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
 .ico{flex-shrink:0;display:block;width:32px;height:32px;object-fit:contain}
-.desk{position:relative;overflow:hidden;padding:22px}
+/* Placed explicitly: on a phone the rail is hidden and auto-placement would put the
+   desk into the rail's 0px column. The desk itself never scrolls, so windows (absolute
+   children of the desk) stay where they open; the launcher scrolls inside .desk-in. */
+.desk{grid-column:2;position:relative;overflow:hidden}
+.desk-in{position:absolute;inset:0;overflow:auto;padding:22px}
 .desk h1{margin:0 0 4px;font-size:20px}
 .desk p.lead{margin:0 0 18px;color:#4c5869;max-width:720px}
 /* The launcher: an app grid. Each app is a squircle (the glass surface) holding its
@@ -455,7 +459,7 @@ body{font:14px/1.4 ui-sans-serif,system-ui,"Segoe UI",sans-serif;color:#1b2430;b
 .task .sp{flex:1}
 .a2-window-bar{background:#eef2f7}
 .task .clock{font-variant-numeric:tabular-nums;opacity:.85}
-@media (max-width:640px){body{grid-template-columns:0 1fr}.rail{display:none}}
+@media (max-width:640px){body{grid-template-columns:0 1fr}.rail{display:none}.top{gap:8px;padding:0 10px}.top .role{display:none}.top select{min-width:0;max-width:34vw}.desk-in{padding:16px}}
 /* Physikalisches Glas is the shared a2ui-theme material (physical-glass.css / .js): the
    ray-traced surface of a2ui_paint::optics::surface as an SVG backdrop filter over the
    engine's maps. The launcher icons carry their own glass, so on the desktop the
@@ -465,12 +469,12 @@ body{font:14px/1.4 ui-sans-serif,system-ui,"Segoe UI",sans-serif;color:#1b2430;b
 <body data-role="{role}">
 <header class="top"><img class="brandmark" src="/static/launcher/workspace.png" alt=""><b>Morpheus Desktop</b><span class="role">Rolle: {role} (Fixture)</span><span class="sp"></span><label style="font-size:12px"><input type="checkbox" id="glass"> Physikalisches Glas</label><select data-pg-bg-choice aria-label="Hintergrund" style="font:inherit;font-size:12px;border-radius:6px;border:0;padding:3px 6px"></select><button type="button" id="install" hidden>Installieren</button></header>
 <nav class="rail" aria-label="Apps">{rail}</nav>
-<main class="desk" id="desk" data-a2-desk>
+<main class="desk" id="desk" data-a2-desk><div class="desk-in">
 <h1 data-pg-on-bg>Arbeitsplatz</h1>
 <p class="lead" data-pg-on-bg>Microsoft-365-Apps öffnen sich als echte Web-Apps von Microsoft (↗), in einem eigenen Fenster oder der installierten App. Eigene Oberflächen öffnen sich hier als Fenster.</p>
 <div class="grid">{tiles}</div>
 <p class="legend" data-pg-on-bg>↗ = Microsoft 365, eigene Anmeldung bei Microsoft. Ohne ↗ = Fenster auf diesem Desktop.</p>
-</main>
+</div></main>
 <footer class="task" id="task" data-a2-task><span class="sp"></span><span class="clock" id="clock"></span></footer>
 <script>
 (function () {
@@ -679,6 +683,22 @@ mod tests {
         let p = page(Role::Staff);
         assert!(p.contains(r#"class="tile int" data-app="word-docs" data-a2-open="embed" data-a2-src="https://portal.msgraph.de/view/word""#));
         assert!(ICONS.iter().any(|(name, _)| *name == word.icon));
+    }
+
+    /// On a phone the rail is hidden. The desk must still sit in the content column
+    /// (auto-placement would put it into the rail's 0px column), and only the
+    /// launcher inside it scrolls, so a window opened in the desk stays in view.
+    #[test]
+    fn the_desk_keeps_its_column_and_windows_stay_in_view_on_a_phone() {
+        let p = page(Role::Staff);
+        assert!(p.contains(
+            "@media (max-width:640px){body{grid-template-columns:0 1fr}.rail{display:none}"
+        ));
+        assert!(p.contains(".desk{grid-column:2;position:relative;overflow:hidden}"));
+        assert!(p.contains(".desk-in{position:absolute;inset:0;overflow:auto;"));
+        // Windows open in the [data-a2-desk] element; the scrolling launcher is a child.
+        assert!(p.contains(r#"<main class="desk" id="desk" data-a2-desk><div class="desk-in">"#));
+        assert!(p.contains("</div></main>"));
     }
 
     /// The chess studio opens as an internal window on its own service, for every role.
