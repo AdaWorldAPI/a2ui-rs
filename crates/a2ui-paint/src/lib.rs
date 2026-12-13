@@ -49,6 +49,9 @@ pub mod page;
 /// The branch overlay on the page skin: competing thought-git lanes per area.
 pub mod branches;
 
+/// The spatial skin: an addressed node realized as a placed, pickable 3-D object.
+pub mod spatial;
+
 /// A rectangle in surface pixels: top-left `(x, y)`, size `(w, h)`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Rect {
@@ -199,8 +202,9 @@ pub enum Skin {
         /// domain: 0 = heel (coarsest) … 3 = leaf (finest).
         rail: u8,
     },
-    // Future skins (each a renderer of the same surface): Spatial (CAD),
-    // Graph (native). See projectional-knowledge-editor-v1.md.
+    // The spatial skin realizes a node as a 3-D object rather than a rect, so
+    // it is its own projection ([`spatial`]), not a `PaintLayout` variant.
+    // Future skins: Graph (native). See projectional-knowledge-editor-v1.md.
 }
 
 /// A field placed in the layout — its address (`position`) + where its label and
@@ -447,7 +451,7 @@ const MARKER: f32 = 16.0;
 /// Read one facet byte out of the resolved surface: the field at `position`,
 /// whose `value` reads as a `u8`. `None` when the field is absent or its value
 /// is not a byte — the two ways a surface can fail to carry a coordinate.
-fn facet_byte(fields: &[FieldView], position: u8) -> Option<u8> {
+pub(crate) fn facet_byte(fields: &[FieldView], position: u8) -> Option<u8> {
     fields
         .iter()
         .find(|f| f.position == position)
