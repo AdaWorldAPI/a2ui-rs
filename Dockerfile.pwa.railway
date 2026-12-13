@@ -49,7 +49,7 @@ RUN rustup show
 
 COPY Cargo.toml ./
 COPY crates ./crates
-COPY scripts/build-optics-wasm.sh ./scripts/
+COPY scripts/build-optics-wasm.sh scripts/build-spatial-wasm.sh ./scripts/
 
 RUN cargo build --release -p ${BIN_NAME} --features pwa \
  && cp target/release/${BIN_NAME} /usr/local/bin/a2ui-paint-web
@@ -69,7 +69,9 @@ RUN rustup target add wasm32-unknown-unknown \
  && curl -fsSL "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/${v}/wasm-bindgen-${v}-x86_64-unknown-linux-musl.tar.gz" \
     | tar -xz -C /usr/local/bin --strip-components=1 "wasm-bindgen-${v}-x86_64-unknown-linux-musl/wasm-bindgen" \
  && ./scripts/build-optics-wasm.sh /optics-gl-pkg \
- && test -s /optics-gl-pkg/a2ui_optics_gl_bg.wasm && test -s /optics-gl-pkg/a2ui_optics_gl.js
+ && test -s /optics-gl-pkg/a2ui_optics_gl_bg.wasm && test -s /optics-gl-pkg/a2ui_optics_gl.js \
+ && ./scripts/build-spatial-wasm.sh /spatial-pkg \
+ && test -s /spatial-pkg/a2ui_wasm_bg.wasm && test -s /spatial-pkg/a2ui_wasm.js
 
 # ── runtime ────────────────────────────────────────────────────────────────
 FROM debian:bookworm-slim AS runtime
@@ -82,6 +84,9 @@ RUN apt-get update \
 COPY --from=builder /usr/local/bin/a2ui-paint-web /usr/local/bin/a2ui-paint-web
 COPY --from=builder /optics-gl-pkg /app/optics-gl-pkg
 ENV OPTICS_GL_PKG=/app/optics-gl-pkg
+# The spatial client behind /lab/spatial/* (a2ui-wasm, features wasm + spatial).
+COPY --from=builder /spatial-pkg /app/spatial-pkg
+ENV SPATIAL_PKG=/app/spatial-pkg
 
 USER a2ui
 WORKDIR /app
