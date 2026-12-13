@@ -99,7 +99,7 @@ rewrites**):
 | `a2ui-core` | re-exports `ogar-a2ui-frame` (W1 frames) | seed (shipped) |
 | `a2ui-server` | the graph desktop projection + the live session loop: RBAC-project (`WideFieldMask ∩ role`, fail-closed) → `NodeDelta` + askama fieldview down; `ActionInvoke` up by ordinal address; `ogar-encryption` sealed session transport (fresh-salt invariant); `DesktopSession` + Klickwege edges; **`lowering` (#209): `lower_action_fire`→`ActionInvocation`, `lower_screen_jump`→`NavWitness` — pure compile-time fns** | **W2 + W5 + #209 lowering shipped** (34 tests, warden COMPILE-TIME-CLEAN) |
 | `a2ui-wasm` | the fieldview client — codebook + per-node facet state; ingest `NodeDelta` LE zero-copy; resolve `key → ClassView → template`; render via `ogar-render-askama::render_field_view`; actions up by ordinal; **`resolved_fields`/`resolved_actions` accessor (one surface, two renderers); `resolve_nested` (L1/L2 drill-down by address)** | **W3 + accessor + nesting** (10 tests; `wasm32` green) |
-| `a2ui-paint` | the **paint tier** — consumer-agnostic renderer of the resolved surface: adaptive 2-D layout (`DeviceClass` mobile/desktop) from `position`/`ordinal` addresses; hit-test→ordinal→`ActionInvoke` (T2); **`Skin{Form,Flow,Grid,Tile}` — many skins, one surface** (projectional editor); **`page` — the page skin**: an observed `ogar_doc_ir::DocPage` laid out by its areas, meaning from an `AreaMap` DTO (the same map the Pandoc projection styles with and the paperless producer orients CE64 bits 43..45 with), click → `AreaAddr` + meaning; **`branches` — the branch overlay**: per area, one chip per competing thought-git lane (W0 main, W1..=63 live), records are the shared `ogar_doc_ir::branch::AreaBranches` DTO, one per conflict, stacked as rows inside the area; landed lane or open conflict taken as given from the divergence resolver (never re-ranked), click → `(AreaAddr, conflict, lane)`; GPU raster behind optional `wgpu` (WebGPU+WebGL2, N2) | **shipped** (14 tests; `wgpu` feature clippy-green) |
+| `a2ui-paint` | the **paint tier** — consumer-agnostic renderer of the resolved surface: adaptive 2-D layout (`DeviceClass` mobile/desktop) from `position`/`ordinal` addresses; hit-test→ordinal→`ActionInvoke` (T2); **`Skin{Form,Flow,Grid,Tile}` — many skins, one surface** (projectional editor); **`spatial` — the spatial skin**: a node realized as a placed, pickable 3-D `SpatialObject` (cell from a facet rail, geometry and material ids, transform, visibility, parent, cell ordinal as picking id, action ordinals, revision), `SpatialScene::action_frame` refuses an ordinal the node does not expose (CS4 spatial adapter, chess is the first consumer); **`page` — the page skin**: an observed `ogar_doc_ir::DocPage` laid out by its areas, meaning from an `AreaMap` DTO (the same map the Pandoc projection styles with and the paperless producer orients CE64 bits 43..45 with), click → `AreaAddr` + meaning; **`branches` — the branch overlay**: per area, one chip per competing thought-git lane (W0 main, W1..=63 live), records are the shared `ogar_doc_ir::branch::AreaBranches` DTO, one per conflict, stacked as rows inside the area; landed lane or open conflict taken as given from the divergence resolver (never re-ranked), click → `(AreaAddr, conflict, lane)`; GPU raster behind optional `wgpu` (WebGPU+WebGL2, N2) | **shipped** (14 tests; `wgpu` feature clippy-green) |
 
 ### `Skin::Tile` — the map topcoat (2026-08-06)
 
@@ -131,6 +131,17 @@ Three things a future session should not re-derive:
 
 T1 holds throughout: no new surface type, no widget vocabulary, no geo-specific
 field kind — the same `&[FieldView]` every other skin consumes.
+
+### `spatial` — the spatial skin (2026-12-13, CS4)
+
+`Skin::Tile` one dimension up: a node on a cell grid becomes a `SpatialObject`
+a 3-D renderer draws and picks. It is its own projection (`a2ui_paint::spatial`),
+not a `Skin` variant, because its output is a placed object rather than a rect.
+Geometry and material are ids into the consumer's tables, so T1 holds; a pick
+names the cell, and the consumer turns picks into an ordinal-addressed
+`ActionInvoke` (T2). The fields are the Chess Studio plan's spatial-adapter list
+(stockfish-rs `morpheus-chess-studio-v1.md` §9 D5). A node without a usable
+cell, geometry or material is not placed, never put at the origin.
 
 Upstream deps are **all on `branch = "main"`** now (float-then-flip complete):
 `a2ui-core`'s `ogar-a2ui-frame` (W1, OGAR #206) and `a2ui-server`'s
