@@ -411,6 +411,15 @@ mod tests {
         for r in [Region::TopBar, Region::ContextBand, Region::BottomBar] {
             assert!(!html.contains(r.marker()), "{r:?} is empty and dropped");
         }
-        assert!(frame(LayoutMode::Standard, &[]).contains("class=\"a2-body\""));
+        // An empty frame still carries all three grid columns, so a page
+        // with nothing in the centre keeps its layout.
+        let empty = frame(LayoutMode::Standard, &[]);
+        assert!(empty.contains("class=\"a2-body\""), "{empty}");
+        for r in [Region::LeftNav, Region::Center, Region::RightPanel] {
+            assert!(
+                empty.contains(r.marker()),
+                "{r:?} must stay when empty: {empty}"
+            );
+        }
     }
 }
