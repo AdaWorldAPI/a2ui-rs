@@ -139,6 +139,58 @@ impl LayoutMode {
     }
 }
 
+/// Das eine generische Rahmen-Template: die Shell um die sechs Zonen.
+///
+/// `zones` sind `(Zone, Inhalt)`-Paare; der Inhalt ist bereits gerendertes,
+/// bereits escaptes Markup (etwa ein `ogar-render-askama`-Fieldview) und wird
+/// unverändert eingesetzt. Mehrere Paare derselben Zone werden in
+/// Eingabe-Reihenfolge aneinandergereiht. Die Zonen erscheinen in
+/// [`Region::all`]-Lese-Reihenfolge, jede als `<section>` mit ihrem
+/// [`Region::marker`] als Klasse und als `data-region`, sodass ein Leser die
+/// Zuordnung aus dem Markup zurückgewinnt, ohne Stil zu deuten.
+///
+/// Die drei Rasterspalten ([`Region::LeftNav`], [`Region::Center`],
+/// [`Region::RightPanel`]) stehen immer im Markup, auch leer, damit das Raster
+/// von `ZONES_CSS` nicht verrutscht; Kopfleiste, Kontext-Band und Fußleiste
+/// erscheinen nur mit Inhalt. Der Rahmen ist dumme Anordnung: kein Stil, kein
+/// Verhalten (T2), keine eigene Vokabel neben [`Region`] (T1).
+///
+/// ```
+/// use a2ui_layout::{frame, LayoutMode, Region};
+/// let html = frame(LayoutMode::Standard, &[(Region::Center, "<p>x</p>")]);
+/// assert!(html.contains(r#"<section class="region-center" data-region="region-center"><p>x</p></section>"#));
+/// assert!(!html.contains("region-top_bar"));
+/// ```
+#[must_use]
+pub fn frame(mode: LayoutMode, zones: &[(Region, &str)]) -> String {
+    let zone = |region: Region, always: bool| -> String {
+        let inner: String = zones
+            .iter()
+            .filter(|(r, _)| *r == region)
+            .map(|(_, html)| *html)
+            .collect();
+        if inner.is_empty() && !always {
+            return String::new();
+        }
+        let marker = region.marker();
+        format!("<section class=\"{marker}\" data-region=\"{marker}\">{inner}</section>")
+    };
+    let body_class = if mode.class().is_empty() {
+        "a2-body".to_string()
+    } else {
+        format!("a2-body {}", mode.class())
+    };
+    format!(
+        "<div class=\"a2-shell\">{}{}<div class=\"{body_class}\">{}{}{}</div>{}</div>",
+        zone(Region::TopBar, false),
+        zone(Region::ContextBand, false),
+        zone(Region::LeftNav, true),
+        zone(Region::Center, true),
+        zone(Region::RightPanel, true),
+        zone(Region::BottomBar, false),
+    )
+}
+
 /// Die ausgerechneten Breiten für einen Viewport und einen Modus.
 ///
 /// **Vor Padding und Gap.** Was eine Zone am Ende innen frei hat, hängt vom
@@ -320,5 +372,54 @@ mod tests {
         assert_eq!(LayoutMode::default(), LayoutMode::Standard);
         assert!(LayoutMode::Standard.class().is_empty());
         assert!(!LayoutMode::MainWide.class().is_empty());
+    }
+
+    #[test]
+    fn frame_puts_every_zone_in_reading_order_and_keeps_the_grid() {
+        let zones = [
+            (Region::BottomBar, "F"),
+            (Region::Center, "C1"),
+            (Region::TopBar, "T"),
+            (Region::Center, "C2"),
+            (Region::ContextBand, "K"),
+            (Region::LeftNav, "L"),
+            (Region::RightPanel, "R"),
+        ];
+        let html = frame(LayoutMode::Standard, &zones);
+        // Reading order follows Region::all, whatever the input order.
+        let at = |r: Region| html.find(r.marker()).expect("zone present");
+        let order: Vec<usize> = Region::all().iter().map(|r| at(*r)).collect();
+        assert!(order.windows(2).all(|w| w[0] < w[1]), "{html}");
+        // Two contents of one zone keep their input order inside it.
+        assert!(html.contains(">C1C2</section>"), "{html}");
+        // Every zone carries its marker as data-region, the parse-back key.
+        for r in Region::all() {
+            assert!(
+                html.contains(&format!("data-region=\"{}\"", r.marker())),
+                "{r:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn frame_keeps_the_three_grid_columns_and_drops_empty_bars() {
+        let html = frame(LayoutMode::MainWide, &[(Region::Center, "x")]);
+        assert!(html.contains("class=\"a2-body mode-main-wide\""), "{html}");
+        for r in [Region::LeftNav, Region::Center, Region::RightPanel] {
+            assert!(html.contains(r.marker()), "{r:?} must stay in the grid");
+        }
+        for r in [Region::TopBar, Region::ContextBand, Region::BottomBar] {
+            assert!(!html.contains(r.marker()), "{r:?} is empty and dropped");
+        }
+        // An empty frame still carries all three grid columns, so a page
+        // with nothing in the centre keeps its layout.
+        let empty = frame(LayoutMode::Standard, &[]);
+        assert!(empty.contains("class=\"a2-body\""), "{empty}");
+        for r in [Region::LeftNav, Region::Center, Region::RightPanel] {
+            assert!(
+                empty.contains(r.marker()),
+                "{r:?} must stay when empty: {empty}"
+            );
+        }
     }
 }
