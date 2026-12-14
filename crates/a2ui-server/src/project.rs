@@ -82,6 +82,98 @@ pub fn project_surface(
     Ok(projected)
 }
 
+/// A local read-only field projection refused before reaching its renderer.
+///
+/// This is a membrane helper, not a grant issuer or a frame protocol. The
+/// caller must supply the current, authority-qualified field basis and the
+/// permission mask for this *particular row* and basis.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocalProjectionError {
+    /// No registered field basis, or a basis outside the u8 position space.
+    InvalidBasis(usize),
+    /// Change or subscription mask refers outside the registered basis.
+    OutsideBasis,
+    /// The existing fail-closed RBAC projection refused.
+    Rbac(RbacError),
+    /// A selected value could not be resolved. Do not emit a partial update.
+    ValueUnavailable(u8),
+}
+
+impl core::fmt::Display for LocalProjectionError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::InvalidBasis(n) => write!(f, "invalid registered field basis: {n} fields"),
+            Self::OutsideBasis => f.write_str("change or interest lies outside the field basis"),
+            Self::Rbac(e) => write!(f, "local field projection refused: {e}"),
+            Self::ValueUnavailable(pos) => write!(f, "selected field {pos} has no resolved value"),
+        }
+    }
+}
+
+impl std::error::Error for LocalProjectionError {}
+
+/// Resolve just the changed, interested and permitted fields of ONE row into
+/// the existing OGAR fieldview render rows, with no sealed transport session.
+///
+/// `basis` is the exact ordered field basis of the admitted class revision
+/// (e.g. DT64's resolved fields); `changed` is for this row, not the union of
+/// a batch's changes. `permitted` must come from the caller's current class,
+/// row and field authorization over that same basis. It is not a request mask.
+/// A denied row must supply no grant. This helper neither authenticates the
+/// caller nor resolves the row, schema, or currency of an authorization.
+///
+/// Values are resolved only AFTER projecting the masks. The formatter can
+/// read wide typed values from the owner, e.g. a u32 or a slab-backed value;
+/// the resulting text is the existing render-boundary `FieldView`, not a new
+/// value representation, registry, cache, or wire format. No actions are
+/// emitted. The remote facet-backed NodeDelta path is unchanged.
+///
+/// An empty successful result means no changed visible fields. A refusal or
+/// a change of authorization/basis requires the caller to invalidate any
+/// prior surface, not retain it as an authorized delta. Clearing/removing a
+/// displayed value is not encoded by this helper; reproject the surface on
+/// a membership/presence change until an admitted removal path exists.
+///
+/// # Errors
+/// Invalid or out-of-basis inputs, absent/disjoint permission grants, or a
+/// missing selected value. A failure returns no partial field list.
+pub fn project_local_fields(
+    basis: &[lance_graph_contract::ontology::FieldRef],
+    changed: &WideFieldMask,
+    interest: &WideFieldMask,
+    permitted: &WideFieldMask,
+    mut read: impl FnMut(u8) -> Option<String>,
+) -> Result<Vec<ogar_render_askama::FieldView>, LocalProjectionError> {
+    use ogar_render_askama::FieldView;
+
+    if basis.is_empty() || basis.len() > 256 {
+        return Err(LocalProjectionError::InvalidBasis(basis.len()));
+    }
+    let surface = WideFieldMask::full_for(basis.len());
+    if !changed.is_subset_of(&surface) || !interest.is_subset_of(&surface) {
+        return Err(LocalProjectionError::OutsideBasis);
+    }
+
+    // Authorization is evaluated against the registered surface, NOT against
+    // the changed mask. No change is a successful empty delta, not a denial.
+    let allowed = project_surface(&surface, permitted).map_err(LocalProjectionError::Rbac)?;
+    let selected = allowed.intersect(changed).intersect(interest);
+    let mut fields = Vec::with_capacity(selected.count() as usize);
+    for (i, field) in basis.iter().enumerate() {
+        let position = i as u8; // basis width was checked above
+        if selected.has(position) {
+            let value = read(position).ok_or(LocalProjectionError::ValueUnavailable(position))?;
+            fields.push(FieldView {
+                position,
+                label: field.label.clone(),
+                predicate: field.predicate_iri.clone(),
+                value,
+            });
+        }
+    }
+    Ok(fields)
+}
+
 /// The u64 mask words a [`WideFieldMask`] carries — the wire form a
 /// [`NodeDelta.mask_words`](a2ui_core::NodeDelta::mask_words) needs.
 ///
@@ -109,6 +201,115 @@ pub fn mask_to_words(mask: &WideFieldMask) -> Vec<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn basis(n: usize) -> Vec<lance_graph_contract::ontology::FieldRef> {
+        (0..n)
+            .map(|i| {
+                lance_graph_contract::ontology::FieldRef::new(format!("f{i}"), format!("F{i}"))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn local_wide_values_are_read_only_after_permission_and_interest() {
+        let basis = basis(134);
+        let changed = WideFieldMask::from_positions(&[0, 1, 133]);
+        let interest = WideFieldMask::from_positions(&[1, 133]);
+        let permitted = WideFieldMask::from_positions(&[0, 133]);
+        let mut reads = Vec::new();
+        let fields = project_local_fields(&basis, &changed, &interest, &permitted, |pos| {
+            reads.push(pos);
+            Some(u32::MAX.to_string())
+        })
+        .unwrap();
+        assert_eq!(reads, vec![133]);
+        assert_eq!(fields.len(), 1);
+        assert_eq!(fields[0].position, 133);
+        assert_eq!(fields[0].value, "4294967295");
+        assert_eq!(fields[0].predicate, "f133");
+    }
+
+    #[test]
+    fn local_row_correspondence_does_not_cross_product_changes() {
+        let basis = basis(2);
+        let both = WideFieldMask::full_for(basis.len());
+        let a = project_local_fields(
+            &basis,
+            &WideFieldMask::from_positions(&[0]),
+            &both,
+            &both,
+            |pos| Some(format!("A{pos}")),
+        )
+        .unwrap();
+        let b = project_local_fields(
+            &basis,
+            &WideFieldMask::from_positions(&[1]),
+            &both,
+            &both,
+            |pos| Some(format!("B{pos}")),
+        )
+        .unwrap();
+        assert_eq!(a.len(), 1);
+        assert_eq!((a[0].position, a[0].value.as_str()), (0, "A0"));
+        assert_eq!(b.len(), 1);
+        assert_eq!((b[0].position, b[0].value.as_str()), (1, "B1"));
+    }
+
+    #[test]
+    fn local_no_change_is_silent_but_no_grant_is_refused() {
+        let basis = basis(2);
+        let both = WideFieldMask::full_for(basis.len());
+        let no = WideFieldMask::EMPTY;
+        assert!(
+            project_local_fields(&basis, &no, &both, &both, |_| {
+                panic!("unchanged fields must not be read")
+            })
+            .unwrap()
+            .is_empty()
+        );
+        assert_eq!(
+            project_local_fields(&basis, &both, &both, &no, |_| {
+                panic!("unauthorized fields must not be read")
+            }),
+            Err(LocalProjectionError::Rbac(RbacError::NoRoleGrant))
+        );
+        assert_eq!(
+            project_local_fields(
+                &basis,
+                &both,
+                &both,
+                &WideFieldMask::from_positions(&[9]),
+                |_| panic!("disjoint grant must not read values"),
+            ),
+            Err(LocalProjectionError::Rbac(RbacError::EmptyProjection))
+        );
+    }
+
+    #[test]
+    fn local_invalid_basis_and_missing_selected_value_refuse() {
+        let basis = basis(2);
+        let both = WideFieldMask::full_for(basis.len());
+        assert_eq!(
+            project_local_fields(
+                &basis,
+                &WideFieldMask::from_positions(&[2]),
+                &both,
+                &both,
+                |_| panic!("bad position must not read values"),
+            ),
+            Err(LocalProjectionError::OutsideBasis)
+        );
+        assert_eq!(
+            project_local_fields(&basis, &both, &both, &both, |pos| {
+                (pos == 0).then(|| "available".to_string())
+            }),
+            Err(LocalProjectionError::ValueUnavailable(1))
+        );
+        assert_eq!(
+            project_local_fields(&[], &both, &both, &both, |_| None),
+            Err(LocalProjectionError::InvalidBasis(0))
+        );
+    }
 
     #[test]
     fn projection_is_the_intersection() {
