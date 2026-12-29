@@ -774,6 +774,7 @@ fn fs_main() -> @location(0) vec4<f32> {
                     memory_hints: wgpu::MemoryHints::default(),
                     // The old trailing `None` argument, now a field.
                     trace: wgpu::Trace::Off,
+                    default_queue: wgpu::QueueDescriptor { label: None },
                 })
                 .await
                 .ok()?;
@@ -863,6 +864,7 @@ fn fs_main() -> @location(0) vec4<f32> {
                 format: TARGET_FORMAT,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
             let view = target.create_view(&wgpu::TextureViewDescriptor::default());
 

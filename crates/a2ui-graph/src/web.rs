@@ -310,6 +310,7 @@ impl FieldClient {
                 memory_hints: wgpu::MemoryHints::Performance,
                 // The old trailing `None` argument, now a field.
                 trace: wgpu::Trace::Off,
+                default_queue: wgpu::QueueDescriptor { label: None },
             })
             .await
             .map_err(|e| JsValue::from_str(&format!("device: {e}")))?;
