@@ -566,6 +566,7 @@ mod tests {
             memory_hints: wgpu::MemoryHints::default(),
             // The old trailing `None` argument, now a field.
             trace: wgpu::Trace::Off,
+            default_queue: wgpu::QueueDescriptor { label: None },
         }))
         .expect("device");
 
@@ -591,6 +592,7 @@ mod tests {
             format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let view = tex.create_view(&Default::default());
 
