@@ -18,6 +18,8 @@ The demo serves one synthetic surface and no user data, so it needs no sign-in.
    |---|---|---|
    | `RAILWAY_DOCKERFILE_PATH` | `Dockerfile.pwa.railway` | the repo has three Dockerfiles; this picks the PWA one |
 
+   | `DESKTOP_APPS` (optional) | `id\|label\|icon\|hint\|https://host/path`, several separated by `;` | further apps of our own, each in its own window. The icon is a file of `assets/launcher/`, e.g. `talk.png` or `game.png`. Everybody who opens the desktop sees them: no keys |
+
    Do **not** set `PORT`: Railway injects it and the binary reads it.
 3. Settings → Deploy → healthcheck path: `/health`.
 4. Settings → Networking → generate a public domain. Installing a PWA needs

@@ -16,6 +16,11 @@
 //!   our own site, so its pages open as internal windows too, e.g. the ADUC view of the
 //!   directory. The portal's own sign-in applies inside the window.
 //!
+//! - **Apps of this installation.** [`EXTRA`] names further apps of our own that open in a
+//!   window of their own, so that which ones there are is a setting and not code. They
+//!   are not framed: in a frame of another site a browser keeps no memory of who somebody
+//!   is, and gives no camera and no microphone.
+//!
 //! What it does not do: frame, paint or proxy a Microsoft page, own another origin's
 //! PWA, or sign anyone in. Microsoft 365 asks for its own Entra login. The role is a
 //! fixture (`?role=`) until slice P3 brings ZITADEL; it is not access control.
@@ -66,6 +71,8 @@ pub(crate) enum Launch {
     /// its page, delivered as a fragment under the a2ui container contract
     /// (`a2ui_layout::Container`). No iframe, no second application shell.
     Native(&'static str),
+    /// An app of our own from [`EXTRA`], opened by the browser outside this page.
+    Own(&'static str),
     /// A page of our own portal ([`PORTAL_HOSTS`]), opened in an internal window.
     Portal(&'static str),
 }
@@ -115,7 +122,7 @@ const STAFF: &[Role] = &[Role::Staff];
 
 /// The launcher pictograms (256 × 256 RGBA PNG, `assets/launcher/README.md`). The only
 /// files served under `/static/launcher/`.
-pub(crate) const ICONS: [(&str, &[u8]); 14] = [
+pub(crate) const ICONS: [(&str, &[u8]); 16] = [
     (
         "m365/outlook.png",
         include_bytes!("../assets/launcher/m365/outlook.png"),
@@ -163,9 +170,11 @@ pub(crate) const ICONS: [(&str, &[u8]); 14] = [
         "powershell.png",
         include_bytes!("../assets/launcher/powershell.png"),
     ),
+    ("talk.png", include_bytes!("../assets/launcher/talk.png")),
+    ("game.png", include_bytes!("../assets/launcher/game.png")),
 ];
 
-/// The registry: the only source of launch targets.
+/// The registry: with [`extra`], the only source of launch targets.
 pub(crate) const APPS: [App; 16] = [
     App {
         id: "outlook",
@@ -308,6 +317,74 @@ pub(crate) const APPS: [App; 16] = [
     },
 ];
 
+/// The variable with the apps of this installation, one per line or separated by `;`:
+/// `id|label|icon|hint|https://host/path`. Everybody who opens the desktop sees them, so
+/// no key belongs in an address.
+const EXTRA: &str = "DESKTOP_APPS";
+
+/// The apps of [`EXTRA`]. A line that is not one is left out and named in the log by its
+/// number only, as its text may hold what somebody pasted by mistake.
+fn extra_apps(text: &'static str) -> Vec<App> {
+    let mut apps: Vec<App> = Vec::new();
+    let lines = text.split([';', '\n']).map(str::trim);
+    for (n, line) in lines.enumerate().filter(|(_, l)| !l.is_empty()) {
+        let parts: Vec<&'static str> = line.split('|').map(str::trim).collect();
+        let app = match parts[..] {
+            [id, label, icon, hint, url]
+                if !id.is_empty()
+                    && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                    && !label.is_empty()
+                    && ICONS.iter().any(|(name, _)| *name == icon)
+                    && allowed_own(url)
+                    && !APPS.iter().chain(&apps).any(|a| a.id == id) =>
+            {
+                App {
+                    id,
+                    label,
+                    icon,
+                    hint,
+                    launch: Launch::Own(url),
+                    roles: STAFF,
+                }
+            }
+            _ => {
+                eprintln!("{EXTRA}: entry {} is not an app and is left out", n + 1);
+                continue;
+            }
+        };
+        apps.push(app);
+    }
+    apps
+}
+
+/// The apps of this installation, read once.
+fn extra() -> &'static [App] {
+    static E: OnceLock<Vec<App>> = OnceLock::new();
+    E.get_or_init(|| match std::env::var(EXTRA) {
+        Ok(text) => extra_apps(Box::leak(text.into_boxed_str())),
+        Err(_) => Vec::new(),
+    })
+}
+
+/// Every app there is, those of this installation last.
+fn registry() -> impl Iterator<Item = &'static App> {
+    APPS.iter().chain(extra())
+}
+
+/// A target of [`EXTRA`] passes only as `https://<host>/...` with no credentials, no port
+/// and nothing behind a `#`, where such pages take their keys.
+fn allowed_own(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    let host = rest.split(['/', '?']).next().unwrap_or("");
+    host.contains('.')
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
+        && !url.contains(['#', '\\'])
+}
+
 /// An external target passes only as `https://<allowed host>/...` with no credentials
 /// and no port.
 pub(crate) fn allowed_external(url: &str) -> bool {
@@ -330,12 +407,13 @@ pub(crate) fn allowed_portal(url: &str) -> bool {
 
 /// The apps a role may use, in registry order, with invalid external targets removed.
 pub(crate) fn projected(role: Role) -> Vec<&'static App> {
-    APPS.iter()
+    registry()
         .filter(|a| a.roles.contains(&role))
         .filter(|a| match a.launch {
             Launch::External(u) => allowed_external(u),
             Launch::Internal(p) | Launch::Native(p) => p.starts_with('/') && !p.starts_with("//"),
             Launch::Portal(u) => allowed_portal(u),
+            Launch::Own(u) => allowed_own(u),
         })
         .collect()
 }
@@ -354,7 +432,7 @@ fn app_tag(a: &App, class: &str) -> String {
         esc(a.icon)
     );
     let out = match a.launch {
-        Launch::External(_) => r#"<span class="out" aria-hidden="true">↗</span>"#,
+        Launch::External(_) | Launch::Own(_) => r#"<span class="out" aria-hidden="true">↗</span>"#,
         Launch::Internal(_) | Launch::Portal(_) | Launch::Native(_) => "",
     };
     // On the launcher grid the pictogram sits in a squircle (the glass surface) and the
@@ -375,6 +453,13 @@ fn app_tag(a: &App, class: &str) -> String {
     match a.launch {
         Launch::External(u) => format!(
             r#"<a class="{class} ext" data-app="{id}" href="{u}" target="_blank" rel="noopener noreferrer" title="{l}: {h} (öffnet sich in Microsoft 365, eigenes Fenster)">{inner}</a>"#,
+            id = a.id,
+            u = esc(u),
+            l = esc(a.label),
+            h = esc(a.hint)
+        ),
+        Launch::Own(u) => format!(
+            r#"<a class="{class} ext" data-app="{id}" href="{u}" target="_blank" rel="noopener noreferrer" title="{l}: {h} (eigenes Fenster)">{inner}</a>"#,
             id = a.id,
             u = esc(u),
             l = esc(a.label),
@@ -473,7 +558,7 @@ body{font:14px/1.4 ui-sans-serif,system-ui,"Segoe UI",sans-serif;color:#1b2430;b
 <h1 data-pg-on-bg>Arbeitsplatz</h1>
 <p class="lead" data-pg-on-bg>Microsoft-365-Apps öffnen sich als echte Web-Apps von Microsoft (↗), in einem eigenen Fenster oder der installierten App. Eigene Oberflächen öffnen sich hier als Fenster.</p>
 <div class="grid">{tiles}</div>
-<p class="legend" data-pg-on-bg>↗ = Microsoft 365, eigene Anmeldung bei Microsoft. Ohne ↗ = Fenster auf diesem Desktop.</p>
+<p class="legend" data-pg-on-bg>↗ = eigenes Fenster, bei Microsoft 365 mit eigener Anmeldung. Ohne ↗ = Fenster auf diesem Desktop.</p>
 </div></main>
 <footer class="task" id="task" data-a2-task><span class="sp"></span><span class="clock" id="clock"></span></footer>
 <script>
@@ -551,7 +636,7 @@ async fn launch(RawQuery(raw): RawQuery) -> impl IntoResponse {
         .find(|(k, _)| *k == "app")
         .map(|(_, v)| v)
         .unwrap_or("");
-    match APPS.iter().find(|a| a.id == id) {
+    match registry().find(|a| a.id == id) {
         Some(a) => {
             if let Ok(mut m) = launches().lock() {
                 *m.entry(a.id).or_insert(0) += 1;
@@ -752,6 +837,38 @@ mod tests {
             assert!(page(Role::Staff).contains(&format!(
                 r#"class="tile int" data-app="{id}" data-a2-open="embed" data-a2-src="https://portal.msgraph.de{path}""#
             )));
+        }
+    }
+
+    /// The apps of an installation are links to a window of their own. One that is wrong is
+    /// left out and takes no other with it.
+    #[test]
+    fn an_installation_has_apps_of_its_own() {
+        let apps = extra_apps(
+            "one|One & all|talk.png|Talks|https://one.example/?view=a;two|Two|game.png||https://two.example/\n\n",
+        );
+        assert_eq!(
+            apps.iter().map(|a| a.id).collect::<Vec<_>>(),
+            ["one", "two"]
+        );
+        let tag = app_tag(&apps[0], "tile");
+        assert!(tag.contains(r#"href="https://one.example/?view=a" target="_blank" rel="noopener noreferrer" title="One &amp; all: Talks (eigenes Fenster)""#));
+        assert!(!tag.contains("data-a2-open") && !tag.contains("Microsoft"));
+        for bad in [
+            "",
+            "one|One|talk.png|Talks",
+            "chess|Taken|talk.png|Talks|https://one.example/",
+            "o\"e|One|talk.png|Talks|https://one.example/",
+            "one|One|nope.png|Talks|https://one.example/",
+            "one|One|talk.png|Talks|http://one.example/",
+            "one|One|talk.png|Talks|javascript:alert(1)",
+            "one|One|talk.png|Talks|https://user@one.example/",
+            "one|One|talk.png|Talks|https://one.example:8443/",
+            "one|One|talk.png|Talks|https://one.example/#key=x",
+        ] {
+            assert!(extra_apps(bad).is_empty(), "{bad}");
+            let text = format!("{bad};two|Two|game.png|Plays|https://two.example/");
+            assert_eq!(extra_apps(text.leak()).len(), 1, "{bad}");
         }
     }
 
