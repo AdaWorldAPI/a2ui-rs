@@ -15,6 +15,7 @@ the rail at 32 px.
 | `word-docs.png` | Word-Dokumente (the portal's document windows). Drawn for this repository on 2026-11-26 by a script (Pillow: a page with text lines on a glass squircle); not a Microsoft mark |
 | `chess.png` | Schach (the stockfish-rs chess studio). Drawn for this repository on 2026-12-06 by a script (the knight silhouette traced from a reference picture the project owner supplied on 2026-12-06, filled white, on two board squares on a glass squircle); not cut from the launcher design |
 | `powershell.png` | PowerShell Studio (powershell-rs `ps-studio`). Drawn for this repository on 2026-12-09 by a script (Pillow: a white `>_` prompt on a blue glass squircle, the outline taken from `word-docs.png`); not a Microsoft mark |
+| `talk.png`, `game.png` | Apps of an installation (`DESKTOP_APPS`): a speech bubble and a game pad. Drawn for this repository on 2027-01-01 by a script (Pillow: white on a glass squircle as large as that of `chess.png`) |
 | `m365/outlook.png` | Outlook |
 | `m365/teams.png` | Teams |
 | `m365/word.png` | Word |
